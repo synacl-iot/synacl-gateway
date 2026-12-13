@@ -11,6 +11,8 @@ test
 docs
 examples
 scripts
+packaging
+dist
 *.tgz
 .DS_Store
 .synacl-gateway

@@ -1,0 +1,41 @@
+{
+  "comment": [
+    "The official Node.js runtime bundled into each self-contained build (scripts/build-dist.js).",
+    "Hashes are copied from https://nodejs.org/dist/v<node>/SHASUMS256.txt for the .tar.gz files.",
+    "Node 24 publishes no linux-armv7l build, so that target stays on Node 22 (end of life 2027-04-30).",
+    "glibc: the newest GLIBC_ symbol version the binary needs; the build re-checks it and install.sh refuses older systems.",
+    "macos: the binary's LC_BUILD_VERSION minos; install.sh refuses older macOS."
+  ],
+  "targets": {
+    "linux-x64": {
+      "node": "24.24.0",
+      "file": "node-v24.24.0-linux-x64.tar.gz",
+      "sha256": "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937",
+      "glibc": "2.28"
+    },
+    "linux-arm64": {
+      "node": "24.24.0",
+      "file": "node-v24.24.0-linux-arm64.tar.gz",
+      "sha256": "b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8",
+      "glibc": "2.28"
+    },
+    "linux-armv7l": {
+      "node": "22.24.0",
+      "file": "node-v22.24.0-linux-armv7l.tar.gz",
+      "sha256": "3346a150f211a3213997c5c7343d025fb530323974a9e12c904cbf15d57e5d2e",
+      "glibc": "2.28"
+    },
+    "darwin-arm64": {
+      "node": "24.24.0",
+      "file": "node-v24.24.0-darwin-arm64.tar.gz",
+      "sha256": "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
+      "macos": "13.5"
+    },
+    "darwin-x64": {
+      "node": "24.24.0",
+      "file": "node-v24.24.0-darwin-x64.tar.gz",
+      "sha256": "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272",
+      "macos": "13.5"
+    }
+  }
+}
