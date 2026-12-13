@@ -109,6 +109,21 @@ test('the redaction net: --pass values and password env vars never reach the str
   assert.equal(s.isTTY, true);
 });
 
+test('the redaction net also covers wrap\'s ping key, and secrets learned later', () => {
+  assert.deepEqual(
+    collectSecrets(['wrap', '--key', 'pk_aaaaaaaaaaaaaaaa', '--', 'cmd'], { SYNACL_PING_KEY: 'pk_bbbbbbbbbbbbbbbb' }),
+    ['pk_aaaaaaaaaaaaaaaa', 'pk_bbbbbbbbbbbbbbbb'],
+  );
+  assert.deepEqual(collectSecrets(['wrap', '--key=pk_cccccccccccccccc']), ['pk_cccccccccccccccc']);
+  const sink = capture();
+  const s = redactingStream(sink, []);
+  s.addSecret('pk_dddddddddddddddd');
+  s.addSecret('pk_dddddddddddddddd');
+  s.addSecret('abc');
+  s.write('key pk_dddddddddddddddd, abc\n');
+  assert.equal(sink.text(), 'key ***, abc\n');
+});
+
 test('the real bin: --version, an old-style one-liner failure, and no password on any stream', { timeout: 30000 }, (t) => {
   const home = tmpHome(t);
   const env = { ...process.env, SYNACL_GATEWAY_HOME: home };

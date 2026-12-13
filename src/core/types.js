@@ -210,6 +210,9 @@
  * @property {Object<string, string|undefined>} env
  * @property {string} home  The resolved SYNACL_GATEWAY_HOME.
  * @property {'sgw'|'synacl-gateway'} [prog]  The name the CLI was started as, for help text (default synacl-gateway).
+ * @property {NodeJS.WritableStream} [rawStdout]  The process's own stdout, outside the redaction net (`wrap` tees a
+ *   child's output byte for byte through it); absent → stdout.
+ * @property {NodeJS.WritableStream} [rawStderr]  Likewise for stderr.
  *
  * @typedef {(argv: string[], io: CliIO) => Promise<number>} CliCommand  Resolves to the exit code:
  *   0 ok · 1 runtime error · 2 usage/validation · 3 connect/auth · 4 conformance failure ·

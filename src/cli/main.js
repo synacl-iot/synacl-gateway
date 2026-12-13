@@ -18,6 +18,7 @@ const COMMANDS = {
   service: './service.js',
   doctor: './doctor.js',
   conformance: './conformance.js',
+  wrap: './wrap.js',
 };
 
 /** The top-level help, naming the program the way it was started (`sgw` or `synacl-gateway`). */
@@ -34,11 +35,13 @@ Commands:
   service       install or remove the systemd service (Linux)
   doctor        look for problems on this machine, the broker and the platform
   conformance   run the protocol conformance suite (--offline)
+  wrap          run a job and report it to a heartbeat monitor: ${prog} wrap --key <key> -- <command>
   help [cmd]    show help for a command
   --version     print the version
 
 Environment:
   SYNACL_GATEWAY_HOME   where config.json and state live (default ~/.synacl-gateway)
+  SYNACL_PING_KEY       the monitor key for wrap, when --key is not given
 
 Protocol: https://synacl.com/protocol/
 Source:   https://github.com/synacl-iot/synacl-gateway
@@ -104,14 +107,19 @@ function unknown(cmd, io) {
   return EXIT.USAGE;
 }
 
-/** Values that must never appear in output: --pass on the command line, passwords in the environment. */
+/**
+ * Values that must never appear in output: --pass and wrap's --key on the command line,
+ * passwords and the ping key in the environment.
+ */
 export function collectSecrets(argv, env = {}) {
   const out = [];
   argv.forEach((a, i) => {
-    if (a === '--pass' && typeof argv[i + 1] === 'string') out.push(argv[i + 1]);
-    else if (a.startsWith('--pass=')) out.push(a.slice('--pass='.length));
+    for (const flag of ['--pass', '--key']) {
+      if (a === flag && typeof argv[i + 1] === 'string') out.push(argv[i + 1]);
+      else if (a.startsWith(`${flag}=`)) out.push(a.slice(flag.length + 1));
+    }
   });
-  for (const k of ['SYNACL_PASS', 'SYNACL_PASSWORD']) if (env[k]) out.push(env[k]);
+  for (const k of ['SYNACL_PASS', 'SYNACL_PASSWORD', 'SYNACL_PING_KEY']) if (env[k]) out.push(env[k]);
   return out;
 }
 
@@ -120,8 +128,11 @@ export async function cli() {
   const argv = process.argv.slice(2);
   const env = process.env;
   // `synacl-gateway metrics | head`: a closed pipe is the reader's choice, not a crash.
+  // `wrap` is the exception: a closed pipe or a vanished terminal must neither end the job's
+  // report nor replace the job's exit code, so it ignores errors on its own streams.
+  const keepsGoing = argv[0] === 'wrap';
   for (const s of [process.stdout, process.stderr]) {
-    s.on('error', (err) => process.exit(err?.code === 'EPIPE' ? EXIT.OK : EXIT.RUNTIME));
+    s.on('error', (err) => { if (!keepsGoing) process.exit(err?.code === 'EPIPE' ? EXIT.OK : EXIT.RUNTIME); });
   }
   const secrets = collectSecrets(argv, env);
   // A safety net under every command: whatever gets printed, the password comes out as ***.
@@ -132,6 +143,9 @@ export async function cli() {
     env,
     home: resolveHome(env),
     prog: programName(process.argv[1]),
+    // For `wrap`'s tee of a child's output: byte for byte, so not through the redaction net.
+    rawStdout: process.stdout,
+    rawStderr: process.stderr,
   };
   let code;
   try {
