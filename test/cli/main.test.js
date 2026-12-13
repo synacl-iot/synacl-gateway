@@ -23,6 +23,7 @@ test('help, help <cmd>, no command and unknown commands', async (t) => {
   let io = makeIo({ home });
   assert.equal(await main(['help'], io), EXIT.OK);
   assert.match(io.out(), /Usage: synacl-gateway <command>/);
+  assert.match(io.out(), /SYNACL_PING_KEY\s+the monitor key for wrap, when neither --key nor --monitor is given/, 'the order wrap uses: --key, --monitor, then the environment');
 
   io = makeIo({ home });
   assert.equal(await main(['help', 'init'], io), EXIT.OK);

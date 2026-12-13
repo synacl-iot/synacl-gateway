@@ -46,7 +46,7 @@ Commands:
 Environment:
   SYNACL_GATEWAY_HOME   where config.json and state live (default ~/.synacl-gateway)
   SYNACL_API            the platform API for login (default https://api.synacl.com)
-  SYNACL_PING_KEY       the monitor key for wrap, when --key is not given
+  SYNACL_PING_KEY       the monitor key for wrap, when neither --key nor --monitor is given
 
 Protocol: https://synacl.com/protocol/
 Source:   https://github.com/synacl-iot/synacl-gateway
