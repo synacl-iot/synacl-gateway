@@ -48,8 +48,8 @@ Runs <command> and reports it to a Synacl heartbeat monitor: a start ping when i
 then its exit code and run time when it ends. The exit code of ${prog} wrap is always the
 command's own. Everything after -- belongs to the command.
 
-The key (from the monitor's ping URL) comes from --key, else $SYNACL_PING_KEY, else
---monitor <name> looked up in $SYNACL_GATEWAY_HOME/ping.json ({"<name>": "<key>"}, mode 0600).
+The key (from the monitor's ping URL) comes from --key, else --monitor <name> looked up in
+$SYNACL_GATEWAY_HOME/ping.json ({"<name>": "<key>"}, mode 0600), else $SYNACL_PING_KEY.
 
 Options:
   --key <key>        the monitor's ping key
@@ -61,7 +61,7 @@ Options:
   -h, --help         show this help
 
 Environment:
-  SYNACL_PING_KEY    the key, when --key is not given
+  SYNACL_PING_KEY    the key, when neither --key nor --monitor is given
   SYNACL_PING_URL    the ping address (default ${DEFAULT_PING_URL})
 
 The command's output passes through a pipe, so some programs print it without colours;
@@ -163,19 +163,17 @@ function commandLabel(file) {
 }
 
 /**
- * Where the key comes from: --key, else SYNACL_PING_KEY, else --monitor in ping.json.
+ * Where the key comes from: --key, else --monitor in ping.json, else SYNACL_PING_KEY — an
+ * explicit flag always beats the environment.
  * @returns {{key: string, warnings: string[]} | {problem: string, warnings: string[]}}
  */
 function resolveKey(values, io, deps) {
   const warnings = [];
   if (values.key !== undefined) return { key: values.key, warnings };
-  const fromEnv = io.env.SYNACL_PING_KEY;
-  if (fromEnv) {
-    if (values.monitor !== undefined) warnings.push('SYNACL_PING_KEY is set, so it is used and --monitor is not');
-    return KEY_RE.test(fromEnv) ? { key: fromEnv, warnings } : { problem: 'SYNACL_PING_KEY does not look like a ping key (letters, digits, _ and -)', warnings };
-  }
   if (values.monitor === undefined) {
-    return { problem: 'no ping key: pass --key <key> or --monitor <name>, or set SYNACL_PING_KEY', warnings };
+    const fromEnv = io.env.SYNACL_PING_KEY;
+    if (!fromEnv) return { problem: 'no ping key: pass --key <key> or --monitor <name>, or set SYNACL_PING_KEY', warnings };
+    return KEY_RE.test(fromEnv) ? { key: fromEnv, warnings } : { problem: 'SYNACL_PING_KEY does not look like a ping key (letters, digits, _ and -)', warnings };
   }
   const file = join(io.home, 'ping.json');
   const name = values.monitor;

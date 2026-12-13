@@ -256,7 +256,7 @@ test('TailBuffer keeps the last bytes in order and drops a character cut at its 
   assert.equal(c.text(), '€', 'the half character at the start is dropped, not shown as U+FFFD');
 });
 
-test('the key: --key, else SYNACL_PING_KEY, else --monitor in ping.json', async (t) => {
+test('the key: --key, else --monitor in ping.json, else SYNACL_PING_KEY — a flag beats the environment', async (t) => {
   const s = await pingServer(t);
   const home = tmpHome(t);
   writeFileSync(join(home, 'ping.json'), JSON.stringify({ backup: KEY2, other: 'short' }), { mode: 0o600 });
@@ -274,11 +274,18 @@ test('the key: --key, else SYNACL_PING_KEY, else --monitor in ping.json', async 
   assert.equal(s.hits.at(-1).url, `/${KEY2}/0`);
   assert.equal(io.err(), '');
 
-  // The contract's order puts the environment before --monitor: used, with a warning.
+  // --monitor beats the environment, silently.
   io = ioFor(t, { base: s.base, home, env: { SYNACL_PING_KEY: KEY } });
   assert.equal(await wrapWith()(['--monitor', 'backup', ...job('')], io), 0);
-  assert.equal(s.hits.at(-1).url, `/${KEY}/0`);
-  assert.match(io.err(), /warning: SYNACL_PING_KEY is set, so it is used and --monitor is not/);
+  assert.equal(s.hits.at(-1).url, `/${KEY2}/0`, '--monitor wins over the environment');
+  assert.equal(io.err(), '');
+
+  // A --monitor that cannot be resolved never falls back to the environment's key.
+  const before = s.hits.length;
+  io = ioFor(t, { base: s.base, home, env: { SYNACL_PING_KEY: KEY } });
+  assert.equal(await wrapWith()(['--monitor', 'nightly', ...job('')], io), 0);
+  assert.match(io.err(), /no monitor "nightly" in .*ping\.json/);
+  assert.equal(s.hits.length, before, 'nothing was reported to the environment\'s monitor');
 });
 
 test('a key problem never stops the job: it runs unreported, with one line saying why', async (t) => {
