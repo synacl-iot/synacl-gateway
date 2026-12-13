@@ -3,12 +3,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EXIT } from '../../src/cli/args.js';
-import { OUTPUT_MAX, TailBuffer, createWrapCommand, exitCodeOf, tailText } from '../../src/cli/wrap.js';
+import { CHILD_ENV_DROPPED, OUTPUT_MAX, TailBuffer, childEnv, createWrapCommand, exitCodeOf, tailText } from '../../src/cli/wrap.js';
 import { makeIo, tmpHome } from '../_support/cli/helpers.js';
 
 const BIN = fileURLToPath(new URL('../../bin/synacl-gateway.js', import.meta.url));
@@ -319,17 +319,45 @@ test('a key problem never stops the job: it runs unreported, with one line sayin
   assert.equal(s.hits.length, 0, 'nothing was sent anywhere');
 });
 
-test('a ping.json other users can read is used, with a warning (-q silences it)', { skip: !posix && 'POSIX modes' }, async (t) => {
+test('a ping.json other users can read (or change) is refused: the job runs unreported, one line says chmod 600', { skip: !posix && 'POSIX modes' }, async (t) => {
   const s = await pingServer(t);
   const home = tmpHome(t);
-  writeFileSync(join(home, 'ping.json'), JSON.stringify({ backup: KEY2 }), { mode: 0o644 });
-  let io = ioFor(t, { base: s.base, home });
+  const file = join(home, 'ping.json');
+  for (const mode of [0o644, 0o640, 0o604, 0o620]) {
+    writeFileSync(file, JSON.stringify({ backup: KEY2 }));
+    chmodSync(file, mode);
+    for (const quiet of [[], ['-q']]) {
+      const io = ioFor(t, { base: s.base, home });
+      assert.equal(await wrapWith()([...quiet, '--monitor', 'backup', ...job("console.log('ran'); process.exit(4)")], io), 4);
+      assert.equal(io.out(), 'ran\n', 'the job ran');
+      const lines = io.err().trim().split('\n');
+      assert.equal(lines.length, 1, io.err());
+      assert.match(lines[0], new RegExp(`ping\\.json can be read or changed by other users \\(mode 0${mode.toString(8)}\\), so its keys are not used: chmod 600 .*ping\\.json — running the command without reporting it`));
+    }
+  }
+  assert.equal(s.hits.length, 0, 'nothing was reported with a key others can read');
+  chmodSync(file, 0o600);
+  const io = ioFor(t, { base: s.base, home });
   assert.equal(await wrapWith()(['--monitor', 'backup', ...job('')], io), 0);
-  assert.match(io.err(), /warning: .*ping\.json is readable by other users \(mode 0644\); chmod 600/);
   assert.equal(s.hits.at(-1).url, `/${KEY2}/0`);
-  io = ioFor(t, { base: s.base, home });
-  assert.equal(await wrapWith()(['-q', '--monitor', 'backup', ...job('')], io), 0);
   assert.equal(io.err(), '');
+});
+
+test('the job does not get the ping key or the passwords from our environment (SYNACL_PASS_FILE, a path, stays)', async (t) => {
+  const s = await pingServer(t);
+  const env = { SYNACL_PING_KEY: KEY, SYNACL_PASS: 'gw-pass-0123456789', SYNACL_PASSWORD: 'account-pass-0123', SYNACL_PASS_FILE: '/run/secrets/pass', KEEP_ME: '1' };
+  const home = tmpHome(t);
+  const out = join(home, 'seen.json');
+  for (const flags of [[], ['--key', KEY2], ['--output', 'never']]) {
+    const io = ioFor(t, { base: s.base, env, home });
+    const names = JSON.stringify(Object.keys(env));
+    const code = await wrapWith()([...flags, ...job(`require('node:fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify(${names}.filter((k) => k in process.env)))`)], io);
+    assert.equal(code, 0);
+    assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), ['SYNACL_PASS_FILE', 'KEEP_ME'], `with ${flags.join(' ') || 'the key from the environment'}`);
+  }
+  assert.deepEqual(childEnv({ PATH: '/bin', SYNACL_PING_KEY: 'k', SYNACL_PASS: 'p', SYNACL_PASSWORD: 'q', SYNACL_PASS_FILE: '/f' }), { PATH: '/bin', SYNACL_PASS_FILE: '/f' });
+  assert.deepEqual(CHILD_ENV_DROPPED, ['SYNACL_PING_KEY', 'SYNACL_PASS', 'SYNACL_PASSWORD']);
+  assert.equal(s.hits.filter((h) => h.method === 'POST').length, 3, 'still reported');
 });
 
 test('the key never appears in anything wrap prints', async (t) => {

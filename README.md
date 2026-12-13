@@ -119,7 +119,7 @@ Exit codes: `0` ok · `1` runtime error · `2` usage error · `3` the broker cou
 0 3 * * * sgw wrap --key <ping-key> -- /usr/local/bin/backup.sh
 ```
 
-Everything after `--` is the command, run without a shell (write `sh -c '…'` for pipes). The exit code is always the command's own, and a report that cannot be sent never changes it. When the command fails, the last 256 characters of its output go with the report, colours and control characters removed; `--output always` sends them on success too, `--output never` never. A key on the command line is visible to other users in `ps`: put it in `~/.synacl-gateway/ping.json` instead, as `{"nightly-backup": "<ping-key>"}` with mode `0600`, and write `--monitor nightly-backup` — or set `SYNACL_PING_KEY`, which is used when neither `--key` nor `--monitor` is given.
+Everything after `--` is the command, run without a shell (write `sh -c '…'` for pipes). The exit code is always the command's own, and a report that cannot be sent never changes it. When the command fails, the last 256 characters of its output go with the report, colours and control characters removed; `--output always` sends them on success too, `--output never` never. A key on the command line is visible to other users in `ps`: put it in `~/.synacl-gateway/ping.json` instead, as `{"nightly-backup": "<ping-key>"}` with mode `0600` (a `ping.json` other users can read is not used), and write `--monitor nightly-backup` — or set `SYNACL_PING_KEY`, which is used when neither `--key` nor `--monitor` is given.
 
 ## Troubleshooting
 

@@ -93,7 +93,7 @@ After the approval `login` is `init`: the same file, the same warnings and the s
 | `put -- before the command` · `no command after --` · `use --key or --monitor, not both` · `--output must be failure, always or never` · `--key does not look like a ping key` (exit `2`, nothing runs) | The line itself is wrong. The key is the last part of the monitor's ping URL: letters, digits, `_` and `-`. |
 | `no ping key: pass --key <key> or --monitor <name>, or set SYNACL_PING_KEY` | No key from any source — under cron the environment is minimal, so prefer `--key` or `--monitor`. |
 | `no …/ping.json` · `no monitor "<name>" in …/ping.json` · `… is not valid JSON` | `--monitor` looks the key up in `$SYNACL_GATEWAY_HOME/ping.json`, `{"<name>": "<key>"}`. Under cron, `~` is the crontab owner's home. |
-| `warning: …/ping.json is readable by other users` | `chmod 600` it. `-q` hides warnings. |
+| `…/ping.json can be read or changed by other users (mode 0644), so its keys are not used: chmod 600 … — running the command without reporting it` | The keys in it are credentials, and `ping.json` must be `0600`: run the `chmod`. Until then the job still runs, unreported. |
 | `SYNACL_PING_URL must use https://` | Plain `http://` only to an address on this machine or the local network. |
 | `<command>: command not found` (exit `127`) · `<command>: cannot run it (EACCES)` (exit `126`) | No shell is involved: give the path, or `sh -c '…'`. On Windows a `.bat` or `.cmd` needs `cmd /c <file>`. |
 | `could not report the result to the monitor (…); the exit code (N) is the command's as always` | The ping address did not answer after 3 tries in about 20 seconds, or answered `404` (check the key). The monitor did not hear how this run ended. `-q` hides this line. |

@@ -30,7 +30,7 @@ All under `$SYNACL_GATEWAY_HOME` (`~/.synacl-gateway`, mode `0700`; `/data` in t
 | `state/<gateway>-<hash>/runtime.json`, `overrides.json`, `seq.json`, `run.lock` | operational state; no credentials | `0600` |
 | `driver-data/<driver>/` | whatever a driver stores | `0700` |
 
-`wrap` adds one more: `ping.json` holds heartbeat monitors' ping keys, `{"<name>": "<key>"}`. Keep it `0600` (`wrap` warns when other users can read it). A ping key can only report check-ins for its monitor — it cannot read anything or reach the account — but whoever has it can report a job as run, or as failed. On the command line (`--key`) it is visible to other users of the machine in `ps`; `ping.json` or `SYNACL_PING_KEY` keep it off.
+`wrap` adds one more: `ping.json` holds heartbeat monitors' ping keys, `{"<name>": "<key>"}`. It must be `0600`: `wrap` does not use a `ping.json` that other users can read or change (the job still runs, unreported, and one line says to `chmod 600` it). A ping key can only report check-ins for its monitor — it cannot read anything or reach the account — but whoever has it can report a job as run, or as failed. On the command line (`--key`) it is visible to other users of the machine in `ps`; `ping.json` or `SYNACL_PING_KEY` keep it off. The job `wrap` runs gets `wrap`'s environment minus `SYNACL_PING_KEY`, `SYNACL_PASS` and `SYNACL_PASSWORD` (`SYNACL_PASS_FILE`, only a path, stays).
 
 The systemd unit (`/etc/systemd/system/synacl-gateway.service`, `0644`) holds no secret — only the path of the home directory. Environment variables (`SYNACL_PASS`, `SYNACL_PASSWORD`) are visible to other processes of the same user through `/proc`; prefer `SYNACL_PASS_FILE` (a Docker secret) or `config.json`.
 

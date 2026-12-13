@@ -7,7 +7,9 @@
 //   - The exit code is ALWAYS the job's: 128+n after signal n, 127 when the command is not
 //     found, 126 when it cannot be run. Nothing about the pings changes it, and a missing or
 //     unreadable key does not stop the job either: it runs unreported, with one line saying why.
-//   - The key is the whole credential. It is never printed, and neither is any ping URL.
+//   - The key is the whole credential. It is never printed, and neither is any ping URL. It
+//     does not reach the job either: the job gets our environment without SYNACL_PING_KEY,
+//     SYNACL_PASS and SYNACL_PASSWORD. A ping.json other users can read or change is not used.
 //   - The job's output reaches our stdout/stderr byte for byte (the raw streams, not the
 //     redacting ones), and only its last 256 characters, cleaned, ever leave the machine — by
 //     default only when the job failed.
@@ -16,7 +18,7 @@
 /** @typedef {import('../core/types.js').CliIO} CliIO */
 
 import { spawn as spawnChild } from 'node:child_process';
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
 import { join } from 'node:path';
 import { EXIT, isLocalHost, parseCommandArgs } from './args.js';
@@ -28,6 +30,8 @@ export const OUTPUT_MAX = 256;
 /** What a ping key looks like (the platform issues `whsk_` + 48 hex or 20–64 of these). Never a `/`. */
 export const KEY_RE = /^[A-Za-z0-9_-]{16,128}$/;
 const OUTPUTS = ['failure', 'always', 'never'];
+/** Secrets in our environment the job has no business with (SYNACL_PASS_FILE is only a path: it stays). */
+export const CHILD_ENV_DROPPED = Object.freeze(['SYNACL_PING_KEY', 'SYNACL_PASS', 'SYNACL_PASSWORD']);
 const FORWARDED = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 /** Raw bytes kept for the tail: generous, because colour codes and progress bars are stripped from it. */
 const TAIL_BYTES = 64 * 1024;
@@ -49,7 +53,10 @@ then its exit code and run time when it ends. The exit code of ${prog} wrap is a
 command's own. Everything after -- belongs to the command.
 
 The key (from the monitor's ping URL) comes from --key, else --monitor <name> looked up in
-$SYNACL_GATEWAY_HOME/ping.json ({"<name>": "<key>"}, mode 0600), else $SYNACL_PING_KEY.
+$SYNACL_GATEWAY_HOME/ping.json ({"<name>": "<key>"}, mode 0600: a ping.json other users can
+read is not used), else $SYNACL_PING_KEY. On a shared machine prefer ping.json or
+SYNACL_PING_KEY: --key is visible to other users in the process list. The command does not
+get SYNACL_PING_KEY, SYNACL_PASS or SYNACL_PASSWORD in its environment.
 
 Options:
   --key <key>        the monitor's ping key
@@ -162,44 +169,61 @@ function commandLabel(file) {
   return String(file).replace(CONTROL_RE, '').replace(/[\r\n]/g, '').slice(0, 200);
 }
 
+/** Reads a file through one descriptor: its text and the mode of exactly that file. */
+function readWithMode(path) {
+  const fd = openSync(path, 'r');
+  try {
+    const text = readFileSync(fd, 'utf8');
+    return { text, mode: fstatSync(fd).mode };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The job's environment: ours, without the secrets it has no business with. */
+export function childEnv(env) {
+  const out = { ...env };
+  for (const k of CHILD_ENV_DROPPED) delete out[k];
+  return out;
+}
+
 /**
  * Where the key comes from: --key, else --monitor in ping.json, else SYNACL_PING_KEY — an
- * explicit flag always beats the environment.
- * @returns {{key: string, warnings: string[]} | {problem: string, warnings: string[]}}
+ * explicit flag always beats the environment. A ping.json other users can read (or change) is
+ * refused, as the contract says 0600: its keys are credentials.
+ * @returns {{key: string} | {problem: string}}
  */
 function resolveKey(values, io, deps) {
-  const warnings = [];
-  if (values.key !== undefined) return { key: values.key, warnings };
+  if (values.key !== undefined) return { key: values.key };
   if (values.monitor === undefined) {
     const fromEnv = io.env.SYNACL_PING_KEY;
-    if (!fromEnv) return { problem: 'no ping key: pass --key <key> or --monitor <name>, or set SYNACL_PING_KEY', warnings };
-    return KEY_RE.test(fromEnv) ? { key: fromEnv, warnings } : { problem: 'SYNACL_PING_KEY does not look like a ping key (letters, digits, _ and -)', warnings };
+    if (!fromEnv) return { problem: 'no ping key: pass --key <key> or --monitor <name>, or set SYNACL_PING_KEY' };
+    return KEY_RE.test(fromEnv) ? { key: fromEnv } : { problem: 'SYNACL_PING_KEY does not look like a ping key (letters, digits, _ and -)' };
   }
   const file = join(io.home, 'ping.json');
   const name = values.monitor;
   const shown = /^[A-Za-z0-9 _.:@-]{1,64}$/.test(name) ? `"${name}"` : '(the name given)';
-  let text;
+  let read;
   try {
-    text = deps.readFile(file);
+    read = deps.readFileWithMode(file);
   } catch (err) {
     return {
       problem: err?.code === 'ENOENT' ? `no ${file}; create it as {"<name>": "<key>"} with mode 0600, or pass --key` : `cannot read ${file} (${err?.code ?? 'error'})`,
-      warnings,
     };
   }
-  let doc;
-  try { doc = JSON.parse(text); } catch { return { problem: `${file} is not valid JSON (expected {"<name>": "<key>"})`, warnings }; }
-  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return { problem: `${file} must contain a JSON object: {"<name>": "<key>"}`, warnings };
-  if (!Object.hasOwn(doc, name)) return { problem: `no monitor ${shown} in ${file}`, warnings };
-  const key = doc[name];
-  if (typeof key !== 'string' || !KEY_RE.test(key)) return { problem: `the key for ${shown} in ${file} does not look like a ping key`, warnings };
   if (deps.platform !== 'win32') {
-    try {
-      const mode = deps.stat(file).mode & 0o777;
-      if (mode & 0o077) warnings.push(`${file} is readable by other users (mode ${mode.toString(8).padStart(4, '0')}); chmod 600 ${file}`);
-    } catch { /* it was just read; a race is not worth a message */ }
+    const mode = read.mode & 0o777;
+    if (mode & 0o077) {
+      return { problem: `${file} can be read or changed by other users (mode ${mode.toString(8).padStart(4, '0')}), so its keys are not used: chmod 600 ${file}` };
+    }
   }
-  return { key, warnings };
+  let doc;
+  try { doc = JSON.parse(read.text); } catch { return { problem: `${file} is not valid JSON (expected {"<name>": "<key>"})` }; }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return { problem: `${file} must contain a JSON object: {"<name>": "<key>"}` };
+  if (!Object.hasOwn(doc, name)) return { problem: `no monitor ${shown} in ${file}` };
+  const key = doc[name];
+  if (typeof key !== 'string' || !KEY_RE.test(key)) return { problem: `the key for ${shown} in ${file} does not look like a ping key` };
+  return { key };
 }
 
 /** The ping base from SYNACL_PING_URL: https, or http to a local address only (the key is in the path). */
@@ -280,8 +304,8 @@ function waitForChild(child) {
 /**
  * @param {{
  *   spawn?: typeof spawnChild, fetch?: typeof fetch, now?: () => number, sleep?: (ms: number) => Promise<void>,
- *   platform?: string, signals?: {on: Function, removeListener: Function}, readFile?: (p: string) => string,
- *   stat?: (p: string) => {mode: number}, startTimeoutMs?: number, finishTimeoutMs?: number, retryWaitsMs?: number[],
+ *   platform?: string, signals?: {on: Function, removeListener: Function},
+ *   readFileWithMode?: (p: string) => {text: string, mode: number}, startTimeoutMs?: number, finishTimeoutMs?: number, retryWaitsMs?: number[],
  * }} [deps]  Injected in tests; defaults are the real ones.
  */
 export function createWrapCommand(deps = {}) {
@@ -292,8 +316,7 @@ export function createWrapCommand(deps = {}) {
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     platform: process.platform,
     signals: process,
-    readFile: (p) => readFileSync(p, 'utf8'),
-    stat: statSync,
+    readFileWithMode: readWithMode,
     // The whole report fits in ~20 s even against a host that accepts and never answers: the
     // finish waits for the start (≤ 5 s, usually long settled), then 3 tries: 4 + 1 + 4 + 2 + 4.
     startTimeoutMs: 5000,
@@ -342,7 +365,6 @@ export function createWrapCommand(deps = {}) {
     const quiet = Boolean(values.quiet);
     const resolved = resolveKey(values, io, d);
     const where = resolveBase(io.env);
-    for (const w of resolved.warnings) if (!quiet) say(`warning: ${w}`);
     let target = null;
     if ('problem' in resolved) say(`${resolved.problem} — running the command without reporting it`);
     else if (where.problem) say(`${where.problem} — running the command without reporting it`);
@@ -365,7 +387,7 @@ export function createWrapCommand(deps = {}) {
     try {
       child = d.spawn(file, args, {
         stdio: capture ? ['inherit', 'pipe', 'pipe'] : 'inherit',
-        env: io.env,
+        env: childEnv(io.env),
         shell: false,
         windowsHide: false,
       });
