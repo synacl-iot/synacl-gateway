@@ -1,6 +1,6 @@
 # Built-in drivers
 
-synacl-gateway 0.1 ships with three drivers. Each serves one platform protocol; the protocol is what you pick when you add a device in the Synacl app. This page lists, for each driver, the device settings (`conn`) and tag settings it reads, what it publishes, what "reachable" means for it, and every `reason` it can report.
+synacl-gateway ships with five drivers (`exec` and `docker` are new in 0.2). Each serves one platform protocol; the protocol is what you pick when you add a device in the Synacl app. This page lists, for each driver, the device settings (`conn`) and tag settings it reads, what it publishes, what "reachable" means for it, and every `reason` it can report.
 
 Two things are true for every driver:
 
@@ -14,6 +14,10 @@ The words in **bold** below are the labels in the app's *Add device* form; the c
 | Host metrics | `host` | `host` | no |
 | Local MQTT bridge | `mqtt-bridge` | `mqtt-bridge` | not in 0.1 |
 | Modbus TCP | `modbus-tcp` | `modbus-tcp` | FC05 / FC06 |
+| `exec` (0.2) | `exec` | `exec` | no |
+| `docker` (0.2) | `docker` | `docker` | no |
+
+`exec` and `docker` are **off until you switch them on in this gateway's `config.json`** (`exec`: define a command; `docker`: say where the engine is). Only then does the gateway list them in its capability report, and the app offers them only for a gateway that lists them, and only once the platform has enabled them for your account.
 
 A device whose protocol no driver serves gets a retained status of `reachable: false` with the reason `unsupported protocol: <name>` and never publishes data. `synacl-gateway doctor` lists the protocols this gateway reported and the ones enabled for your account.
 
@@ -176,3 +180,164 @@ Not supported in 0.1: multi-register writes (FC15, FC16, an array value) — ack
 ### Trying it without hardware
 
 A checkout of this repository includes a small Modbus TCP device: `node scripts/modbus-sim.js` listens on `127.0.0.1:1502`, answers every unit id, prints a ready-to-use tag list at start-up, moves the values a little every second, and prints writes as they arrive. Add a Modbus TCP device at that address in the app (the gateway and the simulator must run on the same machine, or use the machine's LAN address with `--host`). The script is not part of the npm package.
+
+## Command output (`exec`)
+
+Runs commands that you define in this gateway's `config.json` and publishes what they print: a backup's age, a queue length, a disk's free space, whether a check script succeeded. The app can only pick a command **by its name**; which program runs, with which arguments, is decided on this machine and nowhere else. It is not a remote shell — see [security](security.md#commands-exec).
+
+### Defining commands (`config.json`)
+
+```json
+"exec": {
+  "commands": {
+    "backup_age_h": { "argv": ["/usr/local/bin/backup-age", "--hours"], "parse": "number", "minIntervalMs": 60000 },
+    "root_used_pct": { "argv": ["/usr/bin/df", "--output=pcent", "/"], "parse": "number" },
+    "nightly_ok": { "argv": ["/usr/local/bin/check-nightly"], "parse": "exit", "timeoutMs": 30000 },
+    "queue": { "argv": ["/usr/local/bin/queue-stats", "--json"], "parse": "json" }
+  }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| the command's name | — | 1–64 characters: lowercase letters, digits, `_` and `.`. This is what the app offers and what a tag's `metric` names. |
+| `argv` | required | The program and its arguments. `argv[0]` must be an **absolute path**: there is no shell and no `PATH` lookup for the program, so `\|`, `>`, `$VAR`, `~` and `*` are passed to it literally. For shell features, write a script and name the script (or use `["/bin/sh", "-c", "…"]` — the line still lives only in this file). |
+| `parse` | `number` | How the output becomes a value — see below. |
+| `timeoutMs` | `10000` | 100 to 300 000. A command still running after this is killed, with everything it started. |
+| `minIntervalMs` | `5000` | The command runs at most once per this many milliseconds, never more often than every 5 s (a smaller value is raised to 5000, with a warning). |
+
+A command with a problem (a relative path, an unknown `parse`, a name the app could not use) is logged at start-up (`exec command "x" is not usable: …`) and left out; the others work. Keys other than these four (`env`, `cwd`, `shell`, …) are ignored with a warning. Edit the file, then `sudo systemctl reload synacl-gateway` (or `kill -HUP <pid>`): a changed `exec` section restarts the gateway in-process, and it reports the new command list to the platform when it reconnects. On start the log says `exec: 4 commands available: backup_age_h, root_used_pct, nightly_ok, queue`.
+
+### Parsing the output
+
+| `parse` | The value | No value (tag error) when |
+|---|---|---|
+| `number` | The first number in what the command printed: `load: 0.42` → `0.42`, `Use%\n 41%` → `41`, `1.5e3` → `1500`. | there is no number: `exec/parse` |
+| `json` | The output parsed as JSON; the tag's **JSON path** picks the value, in the same dot notation as the MQTT bridge (`disk.free_gb`, `items.0.value`). `true`/`false` become `1`/`0`, numeric strings become numbers, other strings are kept (at most 256 characters). Several tags may pick different values from one command. | the output is not JSON, nothing is at the path, or the path leads to an object, array or `null`: `exec/parse` |
+| `exit` | The exit code, as a number (`0` = success). The output is not read at all. | the program could not be started: `exec/exit_127` / `exec/exit_126` |
+| `text` | The output with surrounding whitespace removed, cut to 256 characters. | the output is empty: `exec/parse` |
+
+With `number`, `json` and `text`, a non-zero exit code is an error (`exec/exit_<n>`), never a value. With `exit` it *is* the value. A command ended by a signal exits with 128 + the signal number (`143` for SIGTERM), as in a shell.
+
+### How a command runs
+
+- **No shell**, the program at the absolute path in `argv[0]`, with exactly the arguments in `argv`.
+- **Environment**: only `PATH`, `HOME` and `LANG`, taken from the gateway's own environment (plus `SystemRoot` on Windows, without which Windows programs do not start). Nothing else is passed — in particular not `SYNACL_PASS`. A command that needs more sets it itself, in a script.
+- **Working directory**: the driver's own directory, `$SYNACL_GATEWAY_HOME/driver-data/exec`.
+- **Input**: none — standard input is closed, so a command that waits for input ends at once.
+- **Output**: standard output is read up to 64 KB; a command that prints more is killed and the tag gets `exec/parse`. Standard error is discarded: it is never logged or published (run the command by hand to see its messages).
+- **Process group** (Linux, macOS, BSD): each command runs in a group of its own. On timeout the whole group is killed, and when the command exits anything it left running in the group is killed too, so nothing outlives a run. On Windows only the command's own process is killed on timeout; programs it started may keep running.
+- **Permissions**: the gateway's own user. Under the systemd unit (`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp`) a command cannot gain privileges — `sudo` inside it fails —, cannot write outside the gateway's directory, and has its own `/tmp`.
+
+### When a command runs
+
+One run per command at a time: every tag that names it, on any device, shares that run. A command runs at most once per `minIntervalMs`, counted from the end of its previous run; inside that window a read — including **Read now** — gets the last result again (a failure too), so a burst of requests never starts a burst of processes. The gateway gives up waiting on a read after 80 % of the interval (at most 10 s; 5 s for Read now); that does not kill the command, which runs to its own `timeoutMs`, and the next read gets its result.
+
+### Device settings
+
+| Key | Meaning |
+|---|---|
+| `sampleIntervalMs` | How often a reading is published. Default 10 000 ms; the platform accepts 5 000 ms and up. A command still runs no more often than its `minIntervalMs`. |
+
+### Tag settings
+
+| Key | Meaning |
+|---|---|
+| `metric` | The name of a command in this gateway's `config.json`. The app offers the names the gateway reported. |
+| `jsonPath` | With `parse: json`, the dot path of the value. Ignored (logged once) for the other modes. |
+
+### The capability report
+
+`exec` is listed in this gateway's capability report — and therefore offered in the app — **only when `config.json` defines at least one usable command**, and the report carries the command names (`sensorModels.exec`) so the app can offer them. A gateway without commands does not list `exec`; a device configured earlier still gets an answer (`exec/unknown_command`).
+
+### Reachability and reasons
+
+The device is reachable when at least one tag got a value; otherwise its reason is the first failing tag's.
+
+| Reason | Meaning | Fix |
+|---|---|---|
+| `exec/unknown_command` | The tag names a command this gateway's `config.json` does not define (or no command). | Add the command, or pick one of the names the gateway reports. The log lists the known ones. |
+| `exec/timeout` | The command did not finish within `timeoutMs` and was killed (also reported when the gateway was stopping, or a read was cancelled before the command finished). | Raise `timeoutMs`, or make the command faster. |
+| `exec/exit_<n>` | The command exited with code `n` (with `parse` `number`, `json` or `text`). `127`: the program was not found; `126`: it cannot be run (not executable, no permission). | Run it by hand as the gateway's user: `sudo -u <user> /usr/local/bin/…`. |
+| `exec/parse` | The output did not give a value: no number, not JSON, nothing at the JSON path, no output, or more than 64 KB. | Check what the command prints, and the tag's JSON path. |
+| `exec/config_insecure` | `config.json` can be changed by someone other than the gateway's user: it is writable by its group or by every user, or owned by another user (not root). Every command is refused, and the gateway says so at start-up (`exec: refusing every command in …`). | `chmod 600` the file (owned by the gateway's user), then **restart** the gateway (`sudo systemctl restart synacl-gateway`): a reload is not enough, because `chmod` leaves the file's contents unchanged and a reload acts only on changed settings. On Windows the file is not checked. |
+
+Per-tag errors are the reason, sometimes followed by a detail: `exec/parse: nothing at "disk.free"`, `exec/exit_127: program not found`, `exec/timeout: killed after 10000 ms`. They never contain the command's output or arguments. A failing command is logged once when it starts failing (`exec: command "backup_age_h" exited with code 2 (exec/exit_2)`) and once when it works again; its arguments and output never appear in the log, which can be streamed to the platform.
+
+## Docker containers (`docker`)
+
+Reads the state of one container — or counts of all containers — from the Docker Engine API on this machine. It is **read-only**: it cannot start, stop, create or exec into anything, and it does not read container logs.
+
+### Switching it on (`config.json`)
+
+The driver is **off until `config.json` says where the engine is**. `init` writes `"docker": {}`, which means off: there is no default socket, so access to Docker on this machine — membership of the `docker` group, say — never by itself lets the platform read containers. To switch it on, set the socket (usually `/var/run/docker.sock`; `//./pipe/docker_engine` on Windows):
+
+```json
+"docker": { "socketPath": "/var/run/docker.sock" }
+```
+
+or, for an engine or a socket proxy reached over TCP, `"docker": { "host": "http://127.0.0.1:2375" }`. Only plain HTTP is supported for `host`; TLS to the engine (port 2376) is not. With both set, `socketPath` is used and a warning logged. The address comes only from this file, never from the app. Then `sudo systemctl reload synacl-gateway` (or `kill -HUP <pid>`): a changed `docker` section restarts the gateway in-process, and the log says `docker: reading the Docker engine at /var/run/docker.sock`.
+
+Switched on, `docker` is listed in the capability report, and so offered in the app. Switched off, it is not listed; a Docker device configured earlier still gets an answer, `docker/no_socket` with the detail `Docker is not switched on in config.json`.
+
+The gateway's user needs access to the socket — normally membership of the `docker` group (`sudo usermod -aG docker <user>`, then restart the gateway's service). **That access is equivalent to root on the machine**: read [security](security.md#docker-docker) first; a socket proxy that allows only reads is the safer set-up. For the gateway's own container image, see [Docker](docker.md#docker-devices-giving-the-container-the-socket).
+
+### Device settings
+
+| Key | Meaning |
+|---|---|
+| `container` | The container's name or id, as `docker ps` shows it (`nginx`, `3f2a9c1e7b41`): 1–128 characters, letters, digits, `_`, `.` and `-`, starting with a letter or digit. **Empty** for the engine summary. |
+| `sampleIntervalMs` | How often a reading is published. Default 10 000 ms; the platform accepts 10 000 ms and up. |
+
+### Metrics — a container
+
+| Metric | Unit | Value |
+|---|---|---|
+| `running` | 1/0 | `1` when the engine reports the container *running*; `0` when it is stopped (exited, created, dead), paused or restarting. |
+| `health` | 1/0 | The healthcheck's verdict: `1` healthy, `0` unhealthy, and `0` while the container is not running. Left out while the check is still *starting*. A container without a healthcheck gives the tag error `docker/no_healthcheck`. |
+| `restart_count` | — | How many times the engine has restarted the container under its restart policy. |
+| `exit_code` | — | The exit code of the last run (`0` while it is running). |
+| `uptime_s` | s | Seconds since the container started; `0` when it is not running. |
+| `cpu_pct` | % | CPU use averaged since this device's previous reading, computed as `docker stats` does: 100 % is one CPU fully used, so up to N × 100 % on N CPUs. Missing from the first reading after the device is opened or the container (re)starts: a one-shot stats answer has no earlier sample to compare with, so the driver keeps its own. `0` when the container is not running. Computed for Linux containers. |
+| `mem_used_pct` | % | Memory in use as a share of the container's limit (of the machine's memory when it has none), as `docker stats` shows it. `0` when not running. |
+| `mem_bytes` | bytes | Memory in use: the usage minus the inactive file cache (`total_inactive_file` with cgroup v1, `inactive_file` with v2), as `docker stats` computes it. `0` when not running. |
+| `oom_killed` | 1/0 | `1` when the kernel killed the container's last run for running out of memory. |
+
+The stats request is made only when the device has a `cpu_pct`, `mem_used_pct` or `mem_bytes` tag. Percentages are rounded to two decimals.
+
+### Metrics — the engine summary (no container)
+
+| Metric | Value |
+|---|---|
+| `containers.running` | Containers the engine reports running. |
+| `containers.stopped` | Containers neither running nor paused — exited, created, restarting, dead —, the same split as `docker info`. |
+| `containers.unhealthy` | Running containers whose healthcheck says unhealthy. |
+
+A container metric on an engine-summary device, an engine metric on a container device, or an unknown metric is a tag error that says so.
+
+### What the driver asks the engine
+
+Exactly these requests, all `GET`; any other is refused before it is sent:
+
+| Request | When |
+|---|---|
+| `/containers/<container>/json` | every read of a container device |
+| `/containers/<container>/stats?stream=false&one-shot=true` | only with a CPU or memory tag, and only while the container runs |
+| `/containers/json?all=1` | every read of an engine-summary device |
+| `/_ping` | diagnostics only |
+
+From the answers the driver reads only the state fields behind the metrics above — never the container's environment (`Config.Env`), labels or mounts, which are not logged or published either. An answer over 4 MiB, or no answer within 5 s, is `docker/api_error`.
+
+### Reachability and reasons
+
+A container device is reachable when the engine answered for the container: a stopped container is reachable and reads `running = 0`; a missing one is unreachable. An engine-summary device is reachable when the engine answered.
+
+| Reason | Meaning | Fix |
+|---|---|---|
+| `docker/no_socket` | The engine cannot be reached: the driver is not switched on (`config.json` sets neither `docker.socketPath` nor `docker.host`), no socket at the path (Docker is not installed, or the socket is not mounted into the gateway's container), the daemon is not running, the TCP host refused, or the `docker` section of `config.json` is invalid (logged at start-up). | [Switch it on](#switching-it-on-configjson); `docker info` as the gateway's user; check `docker.socketPath`. |
+| `docker/permission_denied` | The socket is there but the gateway's user may not use it (`EACCES`), or a socket proxy refused the request (HTTP 401/403). | Add the user to the `docker` group and restart the service; on a proxy, allow reading containers. |
+| `docker/no_such_container` | The engine knows no container by that name or id (removed, renamed, a typo), or the configured value is not a valid name. | `docker ps -a`. Use the name rather than the id: Compose keeps names when it recreates a container. |
+| `docker/no_healthcheck` | (tag error on `health`) The container has no healthcheck. | Add a `HEALTHCHECK` to the image or `healthcheck:` in Compose, or remove the tag. |
+| `docker/api_error` | Anything else: an HTTP error from the engine, an answer that is not JSON or is over 4 MiB, no answer within 5 s, or a figure the engine did not report. | The engine's own log (`journalctl -u docker`). |
+
+Per-tag errors are the reason, sometimes followed by a detail (`docker/no_healthcheck: the container has no healthcheck`, `docker/api_error: memory limit not reported by the engine`), plus two notes that are not failures: `cpu_pct needs a second reading …` and `health: the healthcheck has not reported yet (starting)`. A device that starts failing is logged once (`docker: device … (container nginx): cannot reach the Docker engine at /var/run/docker.sock (ENOENT) (docker/no_socket)`) and once when it reads again.

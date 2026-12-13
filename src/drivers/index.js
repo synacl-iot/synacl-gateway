@@ -7,8 +7,10 @@
 //
 // Every instance handed out is wrapped so the core can rely on the contract even when a
 // third-party driver is sloppy: handles are tracked (closeAll works), read results are
-// reduced to finite numbers/booleans/strings for the requested tags only, reasons are capped
-// at 128 characters, and a throwing read/status/write becomes a failed result.
+// reduced to finite numbers/booleans/strings for the requested tags only and kept inside the
+// platform's data schema (≤256 values, tag names ≤128 characters, strings ≤1024 — a message
+// that breaks one is rejected whole, live and in backfill), reasons are capped at 128
+// characters, and a throwing read/status/write becomes a failed result.
 
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -19,11 +21,15 @@ import { validateDriverDefinition } from './api.js';
 import { hostDriver } from './host.js';
 import { mqttBridgeDriver } from './mqtt-bridge.js';
 import { modbusTcpDriver } from './modbus-tcp.js';
+import { execDriver, CONFIG_FILE } from './exec.js';
+import { dockerDriver } from './docker.js';
 
 export { defineDriver, DriverError, apiVersion, validateDriverDefinition } from './api.js';
 export { hostDriver, createHostDriver, describeHostMetrics, createHostSampler, HOST_METRICS } from './host.js';
 export { mqttBridgeDriver, createMqttBridgeDriver } from './mqtt-bridge.js';
 export { modbusTcpDriver, createModbusTcpDriver } from './modbus-tcp.js';
+export { execDriver, createExecDriver, CONFIG_FILE } from './exec.js';
+export { dockerDriver, createDockerDriver, pingDocker } from './docker.js';
 
 /** @typedef {import('../core/types.js').DriverDefinition} DriverDefinition */
 /** @typedef {import('../core/types.js').DriverInstance} DriverInstance */
@@ -33,13 +39,21 @@ export { modbusTcpDriver, createModbusTcpDriver } from './modbus-tcp.js';
 /** @typedef {import('../core/types.js').Clock} Clock */
 
 /** The drivers every gateway has, in registration order. */
-export const BUILTIN_DRIVERS = Object.freeze([hostDriver, mqttBridgeDriver, modbusTcpDriver]);
+export const BUILTIN_DRIVERS = Object.freeze([hostDriver, mqttBridgeDriver, modbusTcpDriver, execDriver, dockerDriver]);
 
 // Which FileConfig section each built-in receives as ctx.options.
-const BUILTIN_OPTIONS = { host: 'host', 'mqtt-bridge': 'bridge' };
+const BUILTIN_OPTIONS = { host: 'host', 'mqtt-bridge': 'bridge', exec: 'exec', docker: 'docker' };
 
 const REASON_MAX = 128;
+/** The platform's `data` / `data-backfill` schema limits: one value more and it rejects the whole message. */
+export const DATA_LIMITS = Object.freeze({ maxValues: 256, maxTagName: 128, maxString: 1024 });
 const cap = (s, n = REASON_MAX) => (typeof s === 'string' ? s : String(s ?? '')).slice(0, n);
+/** Cut a string to `n` characters without leaving half a surrogate pair. */
+const clipString = (s, n) => {
+  if (s.length <= n) return s;
+  const cut = s.slice(0, n);
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+};
 const okValue = (v) => (typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean' || typeof v === 'string';
 const errMessage = (err) => err?.reason ?? err?.message ?? String(err);
 
@@ -148,18 +162,39 @@ function guardInstance(name, inst, log) {
   /** @type {Map<object, unknown>} wrapper handle → the driver's own handle */
   const handles = new Map();
 
-  const sanitizeRead = (res, tags) => {
+  /** Devices already warned about returning more values than one message may carry. */
+  const tooManyWarned = new Set();
+
+  const sanitizeRead = (res, tags, deviceId) => {
     const wanted = new Set(tags.map((t) => t.name));
     const values = {};
-    for (const [k, v] of Object.entries(res?.values ?? {})) if (wanted.has(k) && okValue(v)) values[k] = v;
+    const limitErrors = {};
+    let kept = 0;
+    let offered = 0;
+    for (const [k, v] of Object.entries(res?.values ?? {})) {
+      if (!wanted.has(k) || !okValue(v)) continue;
+      if (k.length > DATA_LIMITS.maxTagName) {
+        limitErrors[k] = `tag name longer than ${DATA_LIMITS.maxTagName} characters: the platform would reject the whole message, so the value is left out`;
+        continue;
+      }
+      offered++;
+      if (kept >= DATA_LIMITS.maxValues) continue;
+      values[k] = typeof v === 'string' ? clipString(v, DATA_LIMITS.maxString) : v;
+      kept++;
+    }
+    if (offered > DATA_LIMITS.maxValues && !tooManyWarned.has(deviceId)) {
+      tooManyWarned.add(deviceId);
+      log.warn(`driver ${name}: device ${deviceId} returned ${offered} values in one reading; a message carries at most ${DATA_LIMITS.maxValues}, so only the first ${DATA_LIMITS.maxValues} are published`);
+    }
     /** @type {import('../core/types.js').ReadResult} */
     const out = { values, reachable: res?.reachable === undefined ? true : Boolean(res.reachable) };
     if (res?.reason !== undefined && res.reason !== null && res.reason !== '') out.reason = cap(res.reason);
+    const errors = {};
     if (res?.errors && typeof res.errors === 'object') {
-      const errors = {};
       for (const [k, v] of Object.entries(res.errors)) if (typeof v === 'string') errors[k] = cap(v, 256);
-      if (Object.keys(errors).length) out.errors = errors;
     }
+    Object.assign(errors, limitErrors);
+    if (Object.keys(errors).length) out.errors = errors;
     return out;
   };
 
@@ -179,7 +214,7 @@ function guardInstance(name, inst, log) {
     },
     async read(h, tags, opts) {
       try {
-        return sanitizeRead(await inst.read(own(h), tags, opts), tags);
+        return sanitizeRead(await inst.read(own(h), tags, opts), tags, h.deviceId);
       } catch (err) {
         return { values: {}, reachable: false, reason: cap(errMessage(err)) };
       }
@@ -243,7 +278,8 @@ export async function createDriverRegistry({ config = {}, home, log, clock, sign
   const driverDir = config.driverDir || join(gatewayHome, 'drivers');
   const baseLog = log;
 
-  /** @type {Array<{def: DriverDefinition, source: string, instance: any, failed: boolean}>} */
+  /** @type {Array<{def: DriverDefinition, source: string, instance: any, failed: boolean,
+   *   advertise?: boolean, capabilities?: Object, options?: Object}>} */
   const entries = [];
   /** @type {Map<string, (typeof entries)[number]>} */
   const byProtocol = new Map();
@@ -288,15 +324,46 @@ export async function createDriverRegistry({ config = {}, home, log, clock, sign
   for (const def of extra) register(def, 'extra');
 
   const serving = () => entries.filter((e) => [...byProtocol.values()].includes(e));
+  const scopedLog = (def) => (typeof baseLog.child === 'function' ? baseLog.child(categoryFor(def)) : baseLog);
+
+  // The path config.json was read from — set by loadFileConfig as a Symbol, which no file can
+  // set — else the default location when a file is there. Built-ins get it with their options:
+  // exec refuses commands from a file that someone else could write.
+  const defaultConfigFile = join(gatewayHome, 'config.json');
+  const configFile = config[CONFIG_FILE] ?? (existsSync(defaultConfigFile) ? defaultConfigFile : null);
+  const optionsFor = (entry) => {
+    const { def } = entry;
+    const optionsKey = entry.source === 'builtin' ? BUILTIN_OPTIONS[def.name] : undefined;
+    const section = (optionsKey ? config[optionsKey] : config.driverOptions?.[def.name]) ?? {};
+    if (entry.source !== 'builtin') return section;
+    return { ...(typeof section === 'object' && !Array.isArray(section) ? section : {}), [CONFIG_FILE]: configFile };
+  };
+
+  // A built-in whose place in the capability report depends on its config.json section has
+  // `fromConfig(options, {log})` → {advertise, capabilities, options}: exec is listed only when a
+  // usable command is configured, with the command names as sensorModels.exec. Unlisted, it still
+  // serves its protocol, so a device configured earlier reports why it cannot run.
+  for (const entry of serving()) {
+    if (entry.source !== 'builtin' || typeof entry.def.fromConfig !== 'function') continue;
+    try {
+      const r = entry.def.fromConfig(optionsFor(entry), { log: scopedLog(entry.def) }) ?? {};
+      entry.advertise = r.advertise !== false;
+      if (r.capabilities) entry.capabilities = r.capabilities;
+      if (r.options) entry.options = r.options;
+    } catch (err) {
+      entry.advertise = false;
+      baseLog.error(`driver ${entry.def.name}: its config.json section could not be read: ${err?.message ?? err}`);
+    }
+  }
+  const advertised = (e) => e.advertise !== false;
 
   // Instances are created on first use, so a built-in that no configured device needs (or
   // that a package replaced) costs nothing.
   const instanceFor = (entry) => {
     if (entry.instance || entry.failed) return entry.instance;
     const { def } = entry;
-    const scoped = typeof baseLog.child === 'function' ? baseLog.child(categoryFor(def)) : baseLog;
-    const optionsKey = entry.source === 'builtin' ? BUILTIN_OPTIONS[def.name] : undefined;
-    const options = (optionsKey ? config[optionsKey] : config.driverOptions?.[def.name]) ?? {};
+    const scoped = scopedLog(def);
+    const options = entry.options ?? optionsFor(entry);
     const dataDir = join(gatewayHome, 'driver-data', def.name.replace(/[^A-Za-z0-9._-]+/g, '_'));
     try {
       mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -326,7 +393,7 @@ export async function createDriverRegistry({ config = {}, home, log, clock, sign
   };
 
   return {
-    protocols: () => [...byProtocol.keys()],
+    protocols: () => [...byProtocol].filter(([, e]) => advertised(e)).map(([p]) => p),
     forProtocol(protocol) {
       const entry = byProtocol.get(protocol);
       return entry ? instanceFor(entry) : null;
@@ -335,9 +402,10 @@ export async function createDriverRegistry({ config = {}, home, log, clock, sign
       let modbusFormats = false;
       /** @type {Object<string, string[]>} */
       const sensorModels = {};
-      for (const { def } of serving()) {
-        if (def.capabilities?.modbusFormats === true) modbusFormats = true;
-        for (const [bus, models] of Object.entries(def.capabilities?.sensorModels ?? {})) {
+      for (const entry of serving().filter(advertised)) {
+        const caps = entry.capabilities ?? entry.def.capabilities;
+        if (caps?.modbusFormats === true) modbusFormats = true;
+        for (const [bus, models] of Object.entries(caps?.sensorModels ?? {})) {
           sensorModels[bus] = [...new Set([...(sensorModels[bus] ?? []), ...models])];
         }
       }

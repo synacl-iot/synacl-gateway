@@ -99,12 +99,18 @@
  * @property {string[]} drivers  Extra driver packages (npm names or absolute paths).
  * @property {string|null} driverDir  Where extra drivers are installed (default `$HOME/.synacl-gateway/drivers`).
  * @property {Object<string, Object>} [driverOptions]  Per third-party driver options, keyed by driver
- *   name (`ctx.options` for that driver). Built-ins read `host` / `bridge` below instead.
+ *   name (`ctx.options` for that driver). Built-ins read `host` / `bridge` / `exec` / `docker` below instead.
  * @property {number|null} configCap  Opt-in chunked config pull (bytes per MQTT message). null = off.
  * @property {number} minIntervalMs  Floor for every device interval (default 1000, never below 250).
  * @property {{maxBytes: number, maxAgeHours: number, batchIntervalMs: number}} backfill
  * @property {{diskPath: string}} host  Filesystem the host driver reports as `disk.used_pct`.
  * @property {{rejectUnauthorized: boolean}} bridge  TLS verification for local brokers.
+ * @property {{commands: Object<string, {argv: string[], timeoutMs?: number, parse?: 'number'|'json'|'exit'|'text',
+ *   minIntervalMs?: number}>}} exec  The commands the `exec` driver may run (local only: the platform can
+ *   only name them). Refused when this file is writable by others (src/drivers/exec.js).
+ * @property {{socketPath?: string, host?: string}} docker  Where the `docker` driver reaches the Docker
+ *   Engine API (local only). Neither set (init writes `{}`): the driver is off — not in the capability
+ *   report, Docker devices read `docker/no_socket`. There is no implicit default socket.
  * @property {{level: LogLevel, format: 'auto'|'text'|'json'}} log
  * @property {string} createdAt  ISO timestamp.
  */

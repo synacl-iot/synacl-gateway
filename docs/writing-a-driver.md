@@ -43,7 +43,7 @@ Called once, the first time a device of one of the driver's protocols is configu
 | `gatewayId` | The gateway id from `config.json`. |
 | `dataDir` | A private writable directory for this driver: `$SYNACL_GATEWAY_HOME/driver-data/<name>` (mode 0700). |
 | `signal` | An `AbortSignal` that is aborted when the gateway shuts down or restarts. Release long-lived resources (a pooled connection) on it. |
-| `options` | Operator settings for this driver: the `driverOptions.<name>` object from `config.json` (built-ins get their `host` / `bridge` section instead). `{}` when unset. |
+| `options` | Operator settings for this driver: the `driverOptions.<name>` object from `config.json` (built-ins get their `host` / `bridge` / `exec` / `docker` section instead). `{}` when unset. |
 
 ## The device
 
@@ -80,6 +80,7 @@ Rules the gateway relies on (the harness checks them):
 
 - **Only finite numbers, booleans and strings** may appear in `values`. A tag that could not be read is **absent** — never `null`, `NaN`, `Infinity` or a placeholder `0`. The platform drops a whole message that contains a `null`, and a placeholder reads as a real value on a chart.
 - Return values only for the tags asked for; a single-tag read returns only that tag. (The gateway drops anything else, but do not rely on it.)
+- Stay inside one message: at most **256 values**, tag names of at most **128 characters**, strings of at most **1024 characters**. The platform rejects a whole message that breaks one of these, so the gateway enforces them — it cuts a longer string, leaves out a value with a longer tag name (with a per-tag error), and publishes only the first 256 values (logged once per device).
 - Publish **raw** values. Scale factor and offset belong to the platform; the gateway applies them itself only to evaluate the tag's alarm band.
 - `reachable` says whether the equipment answered. A device that is unreachable gets a retained status with your `reason`; the reason `modbus/timeout` has its own event type on the platform, so use exactly that string for a Modbus timeout.
 - **Honour `signal`.** The gateway bounds a read at 0.8 × the interval, at most 10 s (5 s for a read-once), then aborts the signal and treats the read as a timeout. A read that keeps running anyway blocks further reads of that device and, after another 60 s, is abandoned; shutdown waits for it.
