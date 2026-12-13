@@ -75,6 +75,9 @@ export const exitReason = (code) => `exec/exit_${code}`;
  */
 export { CONFIG_FILE, CONFIG_TRUST };
 
+/** At most this many distinct "unknown command" / "ignored path" warnings are remembered (the names come from the cloud). */
+export const WARN_ONCE_MAX = 100;
+
 /** The checked commands, handed from `fromConfig` to `create` (module-private). */
 const CHECKED = Symbol('exec: checked section');
 
@@ -401,11 +404,14 @@ export function createExecDriver({ spawn = defaultSpawn, platform = process.plat
       };
       ctx.signal?.addEventListener('abort', () => { for (const stopRun of [...running]) stopRun(); }, { once: true });
 
+      // Keyed by names a pushed configuration chooses: bounded, so a stream of new names cannot
+      // grow it without end. Once full, further new names are not warned about (their tags still
+      // report the reason).
       const warned = new Set();
       const warnOnce = (key, msg) => {
-        if (warned.has(key)) return;
+        if (warned.has(key) || warned.size >= WARN_ONCE_MAX) return;
         warned.add(key);
-        ctx.log.warn(msg);
+        ctx.log.warn(warned.size === WARN_ONCE_MAX ? `${msg} (further warnings like this are not logged until the gateway restarts)` : msg);
       };
 
       // Logged on change only: a failing command says so once, and once more when it works again.

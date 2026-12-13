@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  CONFIG_FILE, EXEC_REASONS, checkExecSection, commandEnv, createExecDriver, execDriver, valueFromRun,
+  CONFIG_FILE, EXEC_REASONS, WARN_ONCE_MAX, checkExecSection, commandEnv, createExecDriver, execDriver, valueFromRun,
 } from '../../src/drivers/exec.js';
 import { createDriverRegistry } from '../../src/drivers/index.js';
 import { CONFIG_FILE as CLI_CONFIG_FILE, loadFileConfig } from '../../src/cli/args.js';
@@ -176,6 +176,19 @@ test('the platform names a command; nothing it sends reaches argv (an unknown na
   const res2 = await readOnce(drv, tags(['d', 'down']));
   assert.equal(res2.reason, 'exec/unknown_command');
   assert.equal(log.lines.filter((l) => /names command "down"/.test(l.msg)).length, 1, 'warned once per name');
+});
+
+test('the warn-once memory is bounded: names chosen by the platform cannot grow it without end', async () => {
+  const { drv, log } = setup({ up: js('console.log(1)') });
+  const n = WARN_ONCE_MAX + 50;
+  for (let i = 0; i < n; i++) await readOnce(drv, tags(['t', `cmd${i}`]));
+  const warned = log.lines.filter((l) => /names command "cmd\d+"/.test(l.msg));
+  assert.equal(warned.length, WARN_ONCE_MAX, 'one line per name up to the cap, then none');
+  assert.match(warned.at(-1).msg, /further warnings like this are not logged until the gateway restarts/);
+  const res = await readOnce(drv, tags(['t', `cmd${n + 1}`]));
+  assert.equal(res.reason, 'exec/unknown_command', 'past the cap the tag still reports why');
+  await readOnce(drv, tags(['t', 'cmd0']));
+  assert.equal(log.lines.filter((l) => /names command "cmd0"/.test(l.msg)).length, 1);
 });
 
 // ─── timeouts, the cap, shutdown ─────────────────────────────────────────────────────────
