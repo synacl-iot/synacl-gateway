@@ -58,6 +58,9 @@ const LIST = [
 
 let dir;
 let engine;
+// Windows has no unix sockets in the file system; the engine there listens on a named pipe,
+// which the driver accepts as socketPath too.
+const sock = () => (posix ? join(dir, 'd.sock') : `\\\\.\\pipe\\sgw-dk-${process.pid}`);
 
 /** A stub engine: records every request; `reply` can be swapped per test. */
 async function startEngine(listen) {
@@ -90,14 +93,13 @@ async function startEngine(listen) {
 
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), 'sgw-dk-'));
-  engine = await startEngine(join(dir, 'd.sock'));
+  engine = await startEngine(sock());
 });
 after(async () => {
   await engine.close();
   rmSync(dir, { recursive: true, force: true });
 });
 
-const sock = () => join(dir, 'd.sock');
 function setup({ options = { socketPath: sock() }, clock = createFakeClock(NOW), log = createCaptureLog() } = {}) {
   const drv = createDockerDriver().create(makeCtx({ log, clock, options }));
   return { drv, log, clock };

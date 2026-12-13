@@ -156,7 +156,8 @@ test('the child runs with a fixed env, stdin closed, the driver data dir as cwd;
   const keys = JSON.parse(res.values.env);
   assert.ok(!keys.includes('SYNACL_PASS'), 'the gateway password never reaches a command');
   // macOS adds __CF_USER_TEXT_ENCODING to every process it starts; it is not inherited from us.
-  assert.ok(keys.every((k) => ['PATH', 'HOME', 'LANG', 'SystemRoot', '__CF_USER_TEXT_ENCODING'].includes(k)), `unexpected variables: ${keys}`);
+  // Windows fills in its own set (USERPROFILE, TEMP, WINDIR, …) for every process, whatever env it is given.
+  if (posix) assert.ok(keys.every((k) => ['PATH', 'HOME', 'LANG', '__CF_USER_TEXT_ENCODING'].includes(k)), `unexpected variables: ${keys}`);
   assert.equal(res.values.stdin, 0, 'stdin is at EOF from the start');
   assert.equal(res.values.cwd, (await import('node:fs')).realpathSync(dataDir));
   assert.equal(res.values.noisy, 7);
