@@ -27,6 +27,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- `docker`: `containers.unhealthy` counts running containers only, as documented. The engine keeps the last health status of a container that exited, so containers that died long ago were counted as unhealthy (for example 4 unhealthy with none running); they now count as stopped only, which matches `docker ps --filter health=unhealthy`.
 - A third-party driver can no longer produce a reading the platform rejects whole: the driver guard cuts string values to 1024 characters (never through a surrogate pair), leaves out a value whose tag name is longer than 128 characters (with a per-tag error), and publishes only the first 256 values of a reading (logged once per device). Before, such a reading was refused live, and offline it made the backfill drain skip a whole batch.
 
 ### Security
