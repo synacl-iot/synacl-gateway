@@ -1,0 +1,22 @@
+{
+  "version": "0.2.0",
+  "schemaVersion": 2,
+  "board": "linux-arm64",
+  "mac": "gw_3f9a1c20b7e4",
+  "buffering": true,
+  "modbusFormats": true,
+  "configChunked": true,
+  "protocols": [
+    "host",
+    "mqtt-bridge",
+    "modbus-tcp",
+    "exec",
+    "docker"
+  ],
+  "sensorModels": {
+    "exec": [
+      "backup_age",
+      "queue_stats"
+    ]
+  }
+}

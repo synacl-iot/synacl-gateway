@@ -37,7 +37,7 @@ test('re-serialised but equal JSON is in sync (parsed comparison, never bytes)',
   remote.set('index.json', local.get('index.json'));
   const r = compare(local, remote);
   assert.equal(r.inSync, true, formatReport(r));
-  assert.equal(m.requested.length, 2 + 33 + 106);
+  assert.equal(m.requested.length, 2 + 33 + 108);
 });
 
 test('changed, new and removed files are reported with JSON-pointer paths', async () => {

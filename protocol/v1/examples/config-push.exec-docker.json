@@ -1,0 +1,66 @@
+{
+  "devices": [
+    {
+      "_id": "66f1a2b3c4d5e6f708192a51",
+      "protocol": "exec",
+      "conn": {
+        "sampleIntervalMs": 60000
+      },
+      "tags": [
+        {
+          "name": "backup_age",
+          "metric": "backup_age"
+        },
+        {
+          "name": "queue_depth",
+          "jsonPath": "queues.default.depth",
+          "metric": "queue_stats"
+        }
+      ]
+    },
+    {
+      "_id": "66f1a2b3c4d5e6f708192a52",
+      "protocol": "docker",
+      "conn": {
+        "container": "postgres",
+        "sampleIntervalMs": 30000
+      },
+      "tags": [
+        {
+          "name": "running",
+          "metric": "running"
+        },
+        {
+          "name": "health",
+          "metric": "health"
+        },
+        {
+          "name": "restart_count",
+          "metric": "restart_count"
+        },
+        {
+          "name": "mem_used_pct",
+          "metric": "mem_used_pct"
+        }
+      ]
+    },
+    {
+      "_id": "66f1a2b3c4d5e6f708192a53",
+      "protocol": "docker",
+      "conn": {
+        "sampleIntervalMs": 60000
+      },
+      "tags": [
+        {
+          "name": "containers_running",
+          "metric": "containers.running"
+        },
+        {
+          "name": "containers_unhealthy",
+          "metric": "containers.unhealthy"
+        }
+      ]
+    }
+  ],
+  "success": true
+}

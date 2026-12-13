@@ -55,11 +55,11 @@
           "pattern": "^[0-9a-fA-F]{24}$"
         },
         "protocol": {
-          "description": "How to reach the device, e.g. `rs485`, `modbus-tcp`, `http`, `gpio-digital-in`, `gpio-digital-out`, `gpio-analog`, `gpio-pwm`, `gpio-servo`, `gpio-stepper`, `gpio-motor`, `i2c`, `spi`, `1-wire`, `uart`, `can`, `mbus`, `gps`, `ble`, and for software gateways `host` and `mqtt-bridge`. A gateway should only be given protocols it listed in its capability report.",
+          "description": "How to reach the device, e.g. `rs485`, `modbus-tcp`, `http`, `gpio-digital-in`, `gpio-digital-out`, `gpio-analog`, `gpio-pwm`, `gpio-servo`, `gpio-stepper`, `gpio-motor`, `i2c`, `spi`, `1-wire`, `uart`, `can`, `mbus`, `gps`, `ble`, and for software gateways `host`, `mqtt-bridge`, `exec` and `docker`. A gateway should only be given protocols it listed in its capability report.",
           "type": "string"
         },
         "conn": {
-          "description": "Protocol-specific connection settings, passed through verbatim from the device record (e.g. `rs485`: `{modbusId, baudRate, dataBits, stopBits, parity, tickDuration}`; `modbus-tcp`: `{modbusId, ip, port, tickDuration}`; `gpio-digital-in`: `{pinNumber, activeHigh, pullMode, sampleIntervalMs}`; `i2c`: `{sdaPin, sclPin, clockHz, sampleIntervalMs}`). `tickDuration` / `sampleIntervalMs` is how often to publish a data message. Read the keys your protocol needs and ignore the rest.",
+          "description": "Protocol-specific connection settings, passed through verbatim from the device record (e.g. `rs485`: `{modbusId, baudRate, dataBits, stopBits, parity, tickDuration}`; `modbus-tcp`: `{modbusId, ip, port, tickDuration}`; `gpio-digital-in`: `{pinNumber, activeHigh, pullMode, sampleIntervalMs}`; `i2c`: `{sdaPin, sclPin, clockHz, sampleIntervalMs}`; `exec`: `{sampleIntervalMs}`, at least 5000; `docker`: `{container, sampleIntervalMs}`, at least 10000, where `container` is a container name or id and empty or absent means the engine summary). `tickDuration` / `sampleIntervalMs` is how often to publish a data message. Read the keys your protocol needs and ignore the rest.",
           "type": "object"
         },
         "tags": {
@@ -151,7 +151,7 @@
           "type": "integer"
         },
         "jsonPath": {
-          "description": "Dot-notation path into a JSON response (http sources). Default empty.",
+          "description": "Dot-notation path into a JSON response (http sources), a JSON message (`mqtt-bridge`) or the JSON output of an `exec` command. Default empty.",
           "type": "string"
         },
         "bleField": {
@@ -159,7 +159,7 @@
           "type": "string"
         },
         "metric": {
-          "description": "`host` protocol (software gateways) only: which metric of the machine the gateway runs on, e.g. `cpu.temp`, `load.1m`, `mem.used_pct`. Lowercase letters, digits, `_` and `.`, at most 64. Default empty.",
+          "description": "Software gateways only. `host`: which metric of the machine the gateway runs on, e.g. `cpu.temp`, `load.1m`, `mem.used_pct`. `exec`: the NAME of a command defined in the gateway's own local configuration, e.g. `backup_age` — the platform never sends a command line, arguments or environment, only this name; a name the gateway does not know is a per-tag error. `docker`: one of `running`, `health`, `restart_count`, `exit_code`, `uptime_s`, `cpu_pct`, `mem_used_pct`, `mem_bytes`, `oom_killed` for the container named in `conn.container`, or `containers.running`, `containers.stopped`, `containers.unhealthy` for the engine. Lowercase letters, digits, `_` and `.`, at most 64. Default empty.",
           "type": "string"
         },
         "topic": {

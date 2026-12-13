@@ -59,7 +59,7 @@
       }
     },
     "sensorModels": {
-      "description": "Capability report: per-bus sensor models this firmware has drivers for, e.g. `{\"i2c\":[\"BME280\",\"generic\"],\"spi\":[\"MAX31855\"]}`.",
+      "description": "Capability report: per-bus sensor models this firmware has drivers for, e.g. `{\"i2c\":[\"BME280\",\"generic\"],\"spi\":[\"MAX31855\"]}`. A software gateway that lists the `exec` protocol also reports the names of its locally configured commands here, as `{\"exec\":[\"backup_age\",\"queue_depth\"]}`, so the app can offer them; `exec` is listed in `protocols` only when at least one command exists.",
       "type": "object"
     },
     "debug": {
