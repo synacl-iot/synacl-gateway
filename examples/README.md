@@ -20,7 +20,7 @@ It lives in `$SYNACL_GATEWAY_HOME` (default `~/.synacl-gateway`) with mode `0600
 | `api` | derived | Platform REST address, used for the clock check and `doctor`. Derived from the broker host (`mqtt.example.com` → `https://api.example.com`); `null` when it can't be. |
 | `tls.caFile` | `null` | PEM file with the CA that signed the broker's certificate (a private broker). |
 | `tls.rejectUnauthorized` | `true` | `false` turns certificate checks off. Avoid: prefer `caFile`. |
-| `drivers` | `[]` | Extra driver packages (npm names or absolute paths), loaded after the built-ins. |
+| `drivers` | `[]` | Extra driver packages (npm names or absolute paths), loaded after the built-ins. Not loaded at all when someone other than the gateway's user could change this file (see `exec/config_insecure` in [drivers](../docs/drivers.md#command-output-exec)). |
 | `driverDir` | `null` | Where extra drivers are installed; `null` = `$SYNACL_GATEWAY_HOME/drivers` (`npm i --prefix ~/.synacl-gateway/drivers <package>`). |
 | `configCap` | `null` | Opt-in: fetch the device configuration in chunks of this many bytes. Leave `null` unless a very large configuration can't be delivered in one message. |
 | `minIntervalMs` | `1000` | Floor for every device's publish interval (never below 250). |

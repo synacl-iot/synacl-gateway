@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDoctorCommand } from '../../src/cli/doctor.js';
+import { CONFIG_FILE, CONFIG_STAT } from '../../src/core/config-trust.js';
 import {
   ACCESS_TOKEN, ACCOUNT_PASSWORD, BROKER_PASSWORD, CONN_SECRET, GATEWAY, GATEWAY_RECORD_PASSWORD, NOW,
   collectIO, doctorDeps, fileConfig, platformState,
@@ -143,6 +144,23 @@ test('local problems: world-readable config, broker refusing subscriptions, gate
   assert.match(r.out, /\[ok\] broker accepted the credentials \(CONNACK\)/);
   assert.match(r.out, /\[!!\] the broker accepted the credentials but refused 7 of 7 subscriptions/);
   assert.match(r.out, /\[--\] synacl-gateway is not running here/);
+});
+
+test('a config.json others can change is a problem: the gateway refuses its exec commands and drivers', async () => {
+  const st = platformState();
+  const path = '/home/pi/.synacl-gateway/config.json';
+  const loaded = (dirMode) => () => ({
+    config: { ...fileConfig(), [CONFIG_FILE]: path, [CONFIG_STAT]: { file: { mode: 0o100600, uid: process.getuid?.() ?? 1000 }, dirs: [{ path: '/home/pi/.synacl-gateway', mode: dirMode, uid: process.getuid?.() ?? 1000 }] } },
+    path, fromFile: true, envKeys: [],
+  });
+  let r = await runDoctor(st, { argv: ['--skip-cloud'], over: { platform: 'linux', loadFileConfig: loaded(0o40777) } });
+  assert.equal(r.code, 5);
+  assert.match(r.out, /\[ok\] config\.json is private/);
+  assert.match(r.out, /\[!!\] others can change \/home\/pi\/\.synacl-gateway\/config\.json \(its directory \/home\/pi\/\.synacl-gateway is writable by its group and every user \(mode 777\), so the file can be replaced\): the gateway refuses its exec commands and drivers/);
+  assert.match(r.out, /→ chmod go-w \/home\/pi\/\.synacl-gateway, then restart the gateway\./);
+  r = await runDoctor(st, { argv: ['--skip-cloud'], over: { platform: 'linux', loadFileConfig: loaded(0o40700) } });
+  assert.equal(r.code, 0, r.out);
+  assert.doesNotMatch(r.out, /others can change/);
 });
 
 test('no configuration is a problem with the init hint', async () => {

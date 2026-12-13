@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  CONFIG_FILE, EXEC_REASONS, checkExecSection, commandEnv, configFileProblem, createExecDriver, execDriver, valueFromRun,
+  CONFIG_FILE, EXEC_REASONS, checkExecSection, commandEnv, createExecDriver, execDriver, valueFromRun,
 } from '../../src/drivers/exec.js';
 import { createDriverRegistry } from '../../src/drivers/index.js';
 import { CONFIG_FILE as CLI_CONFIG_FILE, loadFileConfig } from '../../src/cli/args.js';
@@ -80,21 +80,6 @@ test('the child environment is PATH, HOME and LANG only (SystemRoot added on Win
   const env = { PATH: '/usr/bin', HOME: '/home/pi', LANG: 'C.UTF-8', SYNACL_PASS: 'hunter2hunter2', SystemRoot: 'C:\\Windows', LC_ALL: 'C' };
   assert.deepEqual(commandEnv(env, 'linux'), { PATH: '/usr/bin', HOME: '/home/pi', LANG: 'C.UTF-8' });
   assert.deepEqual(commandEnv(env, 'win32'), { PATH: '/usr/bin', HOME: '/home/pi', LANG: 'C.UTF-8', SystemRoot: 'C:\\Windows' });
-});
-
-test('configFileProblem: group/world-writable or owned by someone else is refused; Windows is not checked', () => {
-  const stat = (mode, uid = 1000) => () => ({ mode: 0o100000 | mode, uid });
-  const check = (mode, uid, over = {}) => configFileProblem('/x/config.json', { platform: 'linux', stat: stat(mode, uid), uid: 1000, ...over });
-  assert.equal(check(0o600, 1000), null);
-  assert.equal(check(0o644, 1000), null, 'readable by others is a warning elsewhere, not a refusal here');
-  assert.equal(check(0o600, 0), null, 'root-owned is fine');
-  assert.match(check(0o620, 1000), /writable by its group \(mode 620\)/);
-  assert.match(check(0o602, 1000), /writable by every user \(mode 602\)/);
-  assert.match(check(0o666, 1000), /its group and every user/);
-  assert.match(check(0o600, 1001), /owned by another user \(uid 1001\)/);
-  assert.equal(check(0o666, 1000, { platform: 'win32' }), null);
-  assert.match(configFileProblem('/x', { platform: 'linux', stat: () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }); } }), /cannot be checked \(ENOENT\)/);
-  assert.equal(configFileProblem(null, { platform: 'linux' }), null, 'no file (programmatic config): nothing to check');
 });
 
 // ─── parsing ─────────────────────────────────────────────────────────────────────────────
@@ -360,19 +345,31 @@ test('a config.json others can write is refused: not listed, logged once, every 
   const r = await createDriverRegistry({ config: { gateway: 'gw-test-1', exec: { commands: { up: js('console.log(1)') } }, [CONFIG_FILE]: file }, home: tmp, log, clock: realClock, builtins: [def] });
   assert.deepEqual(r.protocols(), []);
   assert.deepEqual(r.capabilities().sensorModels, {});
-  const refusals = log.lines.filter((l) => l.level === 'error' && /refusing every command/.test(l.msg));
+  const refusals = log.lines.filter((l) => l.level === 'error' && /refusing its exec commands/.test(l.msg));
   assert.equal(refusals.length, 1);
-  assert.match(refusals[0].msg, /writable by its group \(mode 664\).*chmod 600/);
+  assert.match(refusals[0].msg, /writable by its group \(mode 664\).*chmod 600.*exec\/config_insecure/);
   const inst = r.forProtocol('exec');
   const h = await inst.open(makeDevice({ protocol: 'exec', tags: [{ name: 'u', metric: 'up' }] }));
   const res = await inst.read(h, [{ name: 'u', metric: 'up', jsonPath: '' }, { name: 'v', metric: 'other', jsonPath: '' }], { reason: 'interval', signal: new AbortController().signal });
   assert.deepEqual(res, { values: {}, reachable: false, reason: 'exec/config_insecure', errors: { u: 'exec/config_insecure', v: 'exec/config_insecure' } });
   assert.equal(spawned, 0);
-  assert.equal(log.lines.filter((l) => /refusing every command/.test(l.msg)).length, 1, 'creating the instance does not log it again');
+  assert.equal(log.lines.filter((l) => /refusing/.test(l.msg)).length, 1, 'creating the instance does not log it again');
 
   chmodSync(file, 0o600);
   const ok = await registryWith({ exec: { commands: { up: js('console.log(1)') } }, [CONFIG_FILE]: file });
   assert.ok(ok.r.protocols().includes('exec'));
+});
+
+test('a driver created outside the registry judges the file it was handed, and says so itself', { skip: !posix && 'file modes are POSIX' }, async () => {
+  const file = join(tmp, 'loose-direct.json');
+  writeFileSync(file, '{}');
+  chmodSync(file, 0o646);
+  let spawned = 0;
+  const { drv, log } = setup(undefined, { spawn: (...a) => { spawned++; return realSpawn(...a); }, options: { commands: { up: js('console.log(1)') }, [CONFIG_FILE]: file } });
+  const res = await readOnce(drv, tags(['u', 'up']));
+  assert.equal(res.reason, 'exec/config_insecure');
+  assert.equal(spawned, 0);
+  assert.match(log.text(), /exec: refusing every command in .*loose-direct\.json: it is writable by every user \(mode 646\)/);
 });
 
 test('loadFileConfig marks where the settings came from; config.json itself cannot', { skip: !posix && 'file modes are POSIX' }, async () => {
@@ -391,7 +388,7 @@ test('loadFileConfig marks where the settings came from; config.json itself cann
   const log = createCaptureLog();
   const r = await createDriverRegistry({ config, home: join(tmp, 'elsewhere'), log, clock: realClock });
   assert.ok(!r.protocols().includes('exec'), 'a --config file is checked, not just the default location');
-  assert.match(log.text(), /refusing every command in .*config\.json: it is writable by its group and every user/);
+  assert.match(log.text(), /config\.json: refusing its exec commands: it is writable by its group and every user/);
 
   // Without the marker, the registry checks the default location when there is a file.
   const { r: r2 } = await registryWith({ exec: doc.exec }, home);

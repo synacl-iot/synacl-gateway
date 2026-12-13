@@ -24,7 +24,7 @@ All under `$SYNACL_GATEWAY_HOME` (`~/.synacl-gateway`, mode `0700`; `/data` in t
 
 | File | Contains | Mode |
 |---|---|---|
-| `config.json` | the broker password, `tls.caFile` if set, and the commands `exec` may run | `0600`, written atomically (temp file + rename) so it is never half-written or briefly world-readable; `exec` refuses its commands if others can write it |
+| `config.json` | the broker password, `tls.caFile` if set, the commands `exec` may run and the drivers to load | `0600`, written atomically (temp file + rename) so it is never half-written or briefly world-readable; its `exec` commands and `drivers` are refused if others can change it |
 | `state/<gateway>-<hash>/config.raw` | the device configuration exactly as the platform sent it — including each **Local MQTT bridge** device's broker username and password, and anything else a device's connection settings hold | `0600`, directory `0700` |
 | `state/<gateway>-<hash>/backfill/*.jsonl` | buffered readings (device id, timestamp, values) | `0600` |
 | `state/<gateway>-<hash>/runtime.json`, `overrides.json`, `seq.json`, `run.lock` | operational state; no credentials | `0600` |
@@ -63,7 +63,7 @@ The platform can command this gateway through its credential: read a tag now, pa
 
 The `exec` driver runs **only commands defined in this machine's `config.json`**. The platform — and anyone holding the gateway's credential — can pick one of those commands by name and receive what it prints; nothing more. It is not a remote shell: nothing in a device configuration or a command from the platform reaches a command's program, arguments, environment, working directory or input, and no command can be added from the app.
 
-That moves the trust to the file: **whoever can write `config.json` decides what runs as the gateway's user.** The gateway therefore refuses the whole `exec` section — every exec tag reports `exec/config_insecure`, and the start-up log says why — when `config.json` is writable by its group or by every user, or is owned by a user other than the gateway's own (or root). `init` writes it with mode `0600`. After fixing the mode, restart the gateway: a reload re-reads only changed settings, and `chmod` changes none. On Windows the file's permissions are not checked; keep the gateway's home directory private to its user there.
+That moves the trust to the file: **whoever can write `config.json` decides what runs as the gateway's user.** The gateway therefore refuses the whole `exec` section — every exec tag reports `exec/config_insecure` — and every driver in `drivers` when `config.json` is writable by its group or by every user, or is owned by a user other than the gateway's own (or root), or when the directory holding it (and, for a symlink, the directory holding its target) is writable by its group or every user without the sticky bit, or owned by another user (not root). One line in the start-up log says why and how to fix it; `status` and `doctor` show it too. The check is made once, on the file as it was read — the descriptor the bytes came from — so a file swapped in afterwards changes nothing; directories above the one holding the file are not checked. `init` writes it with mode `0600`. After fixing the mode, restart the gateway: a reload re-reads only changed settings, and `chmod` changes none. On Windows the file's permissions are not checked; keep the gateway's home directory private to its user there. A configuration from environment variables alone (`SYNACL_BROKER` … with no file) has no commands and no drivers: they can only come from a file.
 
 How a command runs: without a shell, from an absolute path; with only `PATH`, `HOME` and `LANG` in its environment (so the gateway password in `SYNACL_PASS` never reaches it); with standard input closed; with its output cut off at 64 KB and its error output discarded; at most once every 5 s however often the platform asks; and killed, together with everything it started, when it runs out of time. Its arguments and output are never written to the log, because log lines can be streamed to the platform (the live log tail). What a command prints on standard output is published — at most 256 characters as text — so do not point a command at a secret.
 
@@ -86,7 +86,9 @@ On a host, socket access usually means adding the gateway's user to the `docker`
 
 ## Drivers are code
 
-A third-party driver from `config.json` is loaded in-process, as your user, with everything the gateway process can do — the network, the filesystem, `config.json`. The gateway wraps a driver to keep the wire contract honest (it drops unusable values, caps reasons, tracks handles), not to contain it. Install only drivers you would run as yourself, pin their versions, and read the source of anything small.
+A third-party driver from `config.json` is loaded in-process, as your user, with everything the gateway process can do — the network, the filesystem, `config.json`. Its code runs the moment it is imported. The gateway wraps a driver to keep the wire contract honest (it drops unusable values, caps reasons, tracks handles), not to contain it. Install only drivers you would run as yourself, pin their versions, and read the source of anything small.
+
+No driver is loaded from a `config.json` that someone other than the gateway's user could change (see Commands above).
 
 ## Under systemd
 

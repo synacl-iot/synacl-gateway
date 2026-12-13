@@ -29,6 +29,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - A third-party driver can no longer produce a reading the platform rejects whole: the driver guard cuts string values to 1024 characters (never through a surrogate pair), leaves out a value whose tag name is longer than 128 characters (with a per-tag error), and publishes only the first 256 values of a reading (logged once per device). Before, such a reading was refused live, and offline it made the backfill drain skip a whole batch.
 
+### Security
+
+- A `config.json` that someone other than the gateway's user could change no longer brings in third-party `drivers` either: before, `exec.commands` from such a file were refused but its `drivers` were still imported into the gateway — and could even replace the built-in `exec` driver. The file is now judged once, at start, and when it fails neither its `exec` commands nor its `drivers` are used; one log line names the problem and the fix, `status` shows it as `Config file` (`configRefused` in `--json`) and `doctor` as `config-trust`.
+- That check now also covers the directory holding `config.json` (and, for a symlink, the directory holding its target): writable by its group or every user without the sticky bit, or owned by another user (not root), refuses as well. It is made on the file as it was read — the descriptor the bytes came from — instead of looking at the path again later, so a file swapped in between the two no longer passes. A configuration from environment variables alone has no file, and so no `exec` commands and no drivers.
+
 ## [0.1.1] - 2026-10-05
 
 ### Fixed

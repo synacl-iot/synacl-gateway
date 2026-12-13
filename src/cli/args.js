@@ -9,9 +9,12 @@
 /** @typedef {import('../core/types.js').FileConfig} FileConfig */
 
 import { parseArgs } from 'node:util';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { join, resolve } from 'node:path';
+import { CONFIG_FILE, CONFIG_STAT, readFileWithStat } from '../core/config-trust.js';
+
+export { CONFIG_FILE, CONFIG_STAT };
 
 /** Exit codes, as frozen in src/core/types.js (CliCommand). */
 export const EXIT = Object.freeze({ OK: 0, RUNTIME: 1, USAGE: 2, CONNECT: 3, CONFORMANCE: 4, DOCTOR: 5, LOCKED: 6 });
@@ -173,12 +176,6 @@ export function defaultSettings() {
   };
 }
 
-/**
- * Where loadFileConfig read the settings from (src/drivers/exec.js refuses commands from a file
- * others can write). A Symbol: JSON cannot set it and config.json never gets it written back.
- */
-export const CONFIG_FILE = Symbol.for('synacl-gateway.configFile');
-
 /** Fills missing keys (one level deep for the section objects) without dropping unknown ones. */
 export function withDefaults(cfg) {
   const d = defaultSettings();
@@ -200,11 +197,22 @@ export function configPathFor(home, configPath) {
 
 /** Reads config.json, or returns null when it doesn't exist. Never echoes the parse error (it quotes the file). */
 export function readConfigFile(path) {
-  if (!existsSync(path)) return null;
+  return readConfigFileWithStat(path)?.doc ?? null;
+}
+
+/**
+ * Reads config.json through one file descriptor: the document, and the facts about exactly the
+ * file that was read (src/core/config-trust.js), or null when there is no file.
+ * @param {string} path
+ * @returns {{doc: Object, stat: import('../core/config-trust.js').ConfigStat} | null}
+ */
+export function readConfigFileWithStat(path) {
   let text;
+  let stat;
   try {
-    text = readFileSync(path, 'utf8');
+    ({ text, stat } = readFileWithStat(path));
   } catch (err) {
+    if (err?.code === 'ENOENT') return null;
     throw new UsageError(`cannot read ${path} (${err.code ?? 'error'})`, { code: 'ECONFIGREAD' });
   }
   let doc;
@@ -217,7 +225,7 @@ export function readConfigFile(path) {
   if (doc.schema !== undefined && doc.schema !== 1) {
     throw new UsageError(`${path} has schema ${JSON.stringify(doc.schema)}; this version understands schema 1 — upgrade synacl-gateway`, { code: 'ECONFIGSCHEMA' });
   }
-  return doc;
+  return { doc, stat };
 }
 
 const ENV_KEYS = [['SYNACL_BROKER', 'broker'], ['SYNACL_TENANT', 'tenant'], ['SYNACL_GATEWAY', 'gateway'], ['SYNACL_USER', 'username']];
@@ -227,12 +235,18 @@ const ENV_KEYS = [['SYNACL_BROKER', 'broker'], ['SYNACL_TENANT', 'tenant'], ['SY
  * environment (`SYNACL_BROKER/TENANT/GATEWAY/USER/PASS`, `SYNACL_PASS_FILE` for Docker
  * secrets, `SYNACL_HOST_DISK_PATH` for the image's /data volume), with defaults filled in.
  * With no file, a complete set of identity variables is enough (env-only containers).
+ *
+ * The config carries, under Symbols no file can set, the path it was read from (CONFIG_FILE) and
+ * the fstat of the descriptor it was read through plus its directory (CONFIG_STAT; null with no
+ * file): the driver registry judges from these whether the file may define exec commands and
+ * drivers, without looking at the path again (src/core/config-trust.js).
  * @param {{home: string, configPath?: string, env?: Object<string, string|undefined>}} opts
  * @returns {{config: FileConfig, path: string, fromFile: boolean, envKeys: string[]}}
  */
 export function loadFileConfig({ home, configPath, env = {} }) {
   const path = configPathFor(home, configPath);
-  const file = readConfigFile(path);
+  const read = readConfigFileWithStat(path);
+  const file = read?.doc ?? null;
   const cfg = { ...(file ?? {}) };
   const envKeys = [];
   const names = { broker: 'broker', tenant: 'tenant', gateway: 'gateway', username: 'username', password: 'password' };
@@ -262,6 +276,7 @@ export function loadFileConfig({ home, configPath, env = {} }) {
   }
   const config = withDefaults(cfg);
   if (file) config[CONFIG_FILE] = path;
+  config[CONFIG_STAT] = read?.stat ?? null;
   if (config.api === undefined) config.api = deriveApi(config.broker);
   if (!config.createdAt) config.createdAt = new Date().toISOString();
   const prefix = file ? `${path}: ` : '';

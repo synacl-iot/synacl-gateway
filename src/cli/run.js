@@ -7,8 +7,7 @@
 /** @typedef {import('../core/types.js').CliIO} CliIO */
 /** @typedef {import('../core/types.js').FileConfig} FileConfig */
 
-import { statSync } from 'node:fs';
-import { EXIT, LOG_FORMATS, LOG_LEVELS, UsageError, loadFileConfig, parseCommandArgs } from './args.js';
+import { CONFIG_STAT, EXIT, LOG_FORMATS, LOG_LEVELS, UsageError, loadFileConfig, parseCommandArgs } from './args.js';
 import { createOutput } from './output.js';
 import { version } from '../index.js';
 
@@ -226,8 +225,9 @@ function isLockHeld(err) {
 /** config.json holds the broker password; say so when other users can read it. */
 function warnLooseMode(loaded, log) {
   if (!loaded.fromFile || process.platform === 'win32') return;
-  try {
-    const mode = statSync(loaded.path).mode & 0o777;
-    if (mode & 0o077) log.warn(`${loaded.path} is readable by other users (mode ${mode.toString(8)}) — run: chmod 600 ${loaded.path}`);
-  } catch { /* vanished between load and stat: nothing to warn about */ }
+  // The mode of the file as it was read (loadFileConfig), not a second look at the path.
+  const st = loaded.config[CONFIG_STAT];
+  if (!st) return;
+  const mode = st.file.mode & 0o777;
+  if (mode & 0o077) log.warn(`${loaded.path} is readable by other users (mode ${mode.toString(8)}) — run: chmod 600 ${loaded.path}`);
 }

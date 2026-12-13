@@ -149,6 +149,8 @@ then in `~/.synacl-gateway/config.json`:
 
 and reload the gateway (`sudo systemctl reload synacl-gateway`, or `kill -HUP <pid>`); a changed `drivers` list restarts the gateway in-process. `driverDir` in `config.json` moves the directory. An entry may also be a path — absolute, or `./`/`../` relative to the gateway home — to a package directory or a single file, which is convenient while developing.
 
+`drivers` is not read at all when someone other than the gateway's user could change `config.json` (the same check that refuses `exec` commands, [`exec/config_insecure`](drivers.md#command-output-exec)): a driver is code that runs inside the gateway, so whoever can edit that list chooses what the gateway runs.
+
 Load problems are logged at start-up and never stop the gateway; devices of the missing protocol are reported `unsupported protocol: <name>`:
 
 | Log line | Meaning |
@@ -158,6 +160,7 @@ Load problems are logged at start-up and never stop the gateway; devices of the 
 | `driver "x" not loaded: … is an ES module: name it .mjs or add "type": "module" to its package.json` | See Packaging. |
 | `driver "x" refused: apiVersion must be 1 …` | The definition failed validation; the message lists every problem. |
 | `driver "x" (x) replaces "host" (builtin) for protocol "host"` | Intended: a third-party driver overrides a built-in. |
+| `…/config.json: refusing its drivers (1): it is writable by … Fix: chmod 600 …` | No driver from `config.json` was loaded: someone other than the gateway's user could change it. |
 | `driver x: create() failed: …` | `create(ctx)` threw; the driver is disabled for this run. |
 
 ## Testing a driver

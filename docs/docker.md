@@ -146,7 +146,7 @@ volumes:
 
 and in `/data/config.json`: `"docker": { "host": "http://docker-proxy:2375" }`, then `docker compose restart gateway`. Even a compromised gateway can then only read container state.
 
-**Commands (`exec`) in the container** run inside the gateway's container: they see its filesystem and its tools (the image is Alpine with Node.js), not the host's. `config.json` in the volume is `0600` and owned by `node`; a bind-mounted file that the group or everyone can write makes the gateway refuse every command (`exec/config_insecure`) until the mode is fixed and the container restarted.
+**Commands (`exec`) in the container** run inside the gateway's container: they see its filesystem and its tools (the image is Alpine with Node.js), not the host's. `config.json` in the volume is `0600` and owned by `node`; a bind-mounted file (or directory) that the group or everyone can write makes the gateway refuse every command (`exec/config_insecure`) and every driver in `drivers` until the mode is fixed and the container restarted. With only environment variables (no `config.json`) there are no commands and no drivers.
 
 ## Updating
 
