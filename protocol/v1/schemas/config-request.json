@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://synacl.com/protocol/v1/schemas/config-request.json",
   "title": "Configuration request",
-  "description": "The gateway asks for its device configuration on `<prefix>/config/request`; the answer arrives on `<prefix>/config/push` (see config-push). Send it on every boot AND every reconnect: config/push is not retained, and the same request also makes the backend re-send the gateway's macros (`macros/push`) and job settings (`job/config` on `<prefix>/cmd`). An empty object is a valid request. `hash` is the FNV-1a 32-bit hash of the config the gateway currently holds (0 or absent = none): when it matches, the reply is a tiny `{\"unchanged\":true}` instead of the full payload. `cap` and `part` drive the chunked transfer for configs larger than one MQTT packet. This schema deliberately keeps `additionalProperties: true`: older and other gateways send extra keys, and the handler dispatches on whichever of the declared keys are present — an unknown key is ignored, never an error.",
+  "description": "The gateway asks for its device configuration on `<prefix>/config/request`; the answer arrives on `<prefix>/config/push` (see config-push). Send it on every boot AND every reconnect: config/push is not retained, and the same request also makes the backend re-send the gateway's macros (`macros/push`) and job settings (`job/config` on `<prefix>/cmd`). An empty object is a valid request. `hash` is the FNV-1a 32-bit hash of the config the gateway currently holds (0 or absent = none): when it matches, the reply is a tiny `{\"unchanged\":true}` instead of the full payload. `cap` and `part` drive the chunked transfer for configs larger than one MQTT packet. `mh` / `jh` say which macros/push and job/config payloads the gateway already holds, so the backend re-sends only what changed; macros and job settings are never re-sent for a `part` > 0 request. This schema deliberately keeps `additionalProperties: true`: older and other gateways send extra keys, and the handler dispatches on whichever of the declared keys are present — an unknown key is ignored, never an error.",
   "type": "object",
   "properties": {
     "ts": {
@@ -32,6 +32,14 @@
       "description": "During a chunked transfer: which part (0-based) to send next. The gateway pulls each part itself; the backend keeps no transfer state, so any backend worker can serve any part.",
       "type": "integer",
       "minimum": 0
+    },
+    "mh": {
+      "description": "FNV-1a 32-bit (same algorithm as `hash`) over the exact UTF-8 bytes of the last `macros/push` payload the gateway stored, as an unsigned decimal integer. When it matches what the backend would send, macros/push is not re-sent. Absent or 0 = unknown, and the set is re-sent as before.",
+      "type": "integer"
+    },
+    "jh": {
+      "description": "FNV-1a 32-bit over the exact UTF-8 bytes of the last `job/config` command (the whole `<prefix>/cmd` payload) the gateway applied, as an unsigned decimal integer. When it matches, job/config is not re-sent. Send it only while those settings are live in memory: operational bands are not restored from flash after a restart, so a gateway that has restarted since must omit it (or send 0) and receive the command again.",
+      "type": "integer"
     }
   },
   "additionalProperties": true

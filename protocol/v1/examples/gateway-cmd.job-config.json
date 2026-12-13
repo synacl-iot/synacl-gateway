@@ -19,5 +19,6 @@
       "end": 80,
       "duringJob": "both"
     }
-  ]
+  ],
+  "jobAck": true
 }

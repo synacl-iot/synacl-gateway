@@ -1,0 +1,30 @@
+{
+  "ts": 1758801700000,
+  "reason": "panic",
+  "uptimeMs": 11532000,
+  "fw": "1.5.7",
+  "crumbs": {
+    "lastLog": [
+      "[modbus] 66f1a2b3c4d5e6f708192a3b read 2 regs @30000 ok",
+      "[modbus] 66f1a2b3c4d5e6f708192a3c read 1 regs @0 timeout",
+      "[net] rssi -67"
+    ],
+    "task": "updateTask",
+    "lastDevice": "66f1a2b3c4d5e6f708192a3c",
+    "lastFc": 3,
+    "freeHeap": 61240
+  },
+  "summary": {
+    "excTask": "updateTask",
+    "excPc": 1074607668,
+    "excCause": 28,
+    "excVaddr": 0,
+    "bt": [
+      1074607668,
+      1074622012,
+      1074705840,
+      1074093416
+    ],
+    "elfSha": "3b1f6c0e9d2a7b8c5e4f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d"
+  }
+}

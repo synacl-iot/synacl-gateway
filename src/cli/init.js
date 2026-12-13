@@ -87,70 +87,94 @@ export function createInitCommand(deps = {}) {
     }
     if (values.help) { io.stdout.write(USAGE); return EXIT.OK; }
 
-    let config;
-    let path;
-    let previous;
-    try {
-      ({ config, path, previous } = await buildConfig(values, io, out, deps));
-    } catch (err) {
-      if (err instanceof UsageError) { out.error(err.message, err.hint); return EXIT.USAGE; }
-      if (err?.code === 'ABORTED') { out.error('no password entered'); return EXIT.USAGE; }
-      throw err;
-    }
-
-    const openState = deps.openState ?? (await import('../core/state.js')).openState;
-    if (previous && (previous.tenant !== config.tenant || previous.gateway !== config.gateway)) {
-      const oldDir = safe(() => openState({ home: io.home, tenant: previous.tenant, gateway: previous.gateway }).dir);
-      out.info(`This replaces gateway ${previous.gateway}. Its state and any buffered readings stay in ${oldDir ?? join(io.home, 'state')}.`);
-    }
-
-    try {
-      writeConfigAtomic(path, config, { home: io.home });
-    } catch (err) {
-      out.error(`cannot write ${path} (${err.code ?? err.message})`,
-        err.code === 'EACCES' || err.code === 'EPERM' ? 'Check that this user owns the directory, or choose another with SYNACL_GATEWAY_HOME.' : undefined);
-      return EXIT.RUNTIME;
-    }
-    out.info(`Saved ${path} (gateway ${config.gateway} on ${config.broker}).`);
-
-    const running = [config, previous].filter(Boolean)
-      .map((c) => safe(() => openState({ home: io.home, tenant: c.tenant, gateway: c.gateway }).lockHolder?.()))
-      .find((h) => h?.alive);
-
-    if (running) {
-      out.info(`synacl-gateway is already running for this gateway (pid ${running.pid}), so the connection check was skipped.`);
-      out.info(`Restart the service to pick up the new settings (sudo systemctl restart synacl-gateway, or kill -HUP ${running.pid}).`);
-      return EXIT.OK;
-    }
-    if (values['no-verify']) {
-      out.info('Connection check skipped (--no-verify).');
-    } else {
-      const verify = deps.verify ?? verifyConnection;
-      const clientId = `${config.gateway}-init-${randomBytes(2).toString('hex')}`;
-      out.info(`Checking the connection to ${config.broker} …`);
-      const res = await verify({ config, clientId });
-      if (!res.ok) {
-        out.error(res.message, res.hint);
-        out.error(`The settings were saved to ${path}. Fix the problem above and run the init line again${res.stage === 'tcp' ? ', or start anyway with "synacl-gateway run" (it keeps retrying)' : ''}.`);
-        return EXIT.CONNECT;
-      }
-      out.info(`Connected: credentials accepted, ${res.grants.length}/${res.grants.length} subscriptions granted.`);
-    }
-
-    out.line();
-    out.line('Next: synacl-gateway run');
-    if (isNpx(deps.argv1 ?? process.argv[1])) {
-      out.line('To keep it running in the background: npm i -g synacl-gateway, then synacl-gateway service install');
-    } else {
-      out.line('  or run it in the background:  synacl-gateway service install');
-    }
-    return EXIT.OK;
+    return saveIdentity(values, io, out, deps);
   };
 }
 
 export default createInitCommand();
 
-async function buildConfig(values, io, out, deps) {
+/**
+ * Everything init does once it has its flags: build the config (keeping a previous file's
+ * hand-tuned settings), write it atomically (0600 in a 0700 directory), and prove it against
+ * the broker — or skip the check when a gateway for it is already running. `login` calls it
+ * with the identity the platform handed over, so both write the same file the same way.
+ * @param {Object} values  init's flags: broker, tenant, gateway, user, pass | pass-stdin, api, ca,
+ *   insecure-tls, no-verify, config.
+ * @param {CliIO} io
+ * @param {ReturnType<typeof createOutput>} out
+ * @param {Object} [deps]  As createInitCommand's.
+ * @param {{prog?: string, retry?: string}} [opts]  The program name for the next steps, and what
+ *   to suggest after a failed connection check.
+ * @returns {Promise<number>} exit code: 0 · 1 the file could not be written · 2 a bad value · 3 the check failed
+ */
+export async function saveIdentity(values, io, out, deps = {}, { prog = 'synacl-gateway', retry = 'run the init line again' } = {}) {
+  let config;
+  let path;
+  let previous;
+  try {
+    ({ config, path, previous } = await buildConfig(values, io, out, deps));
+  } catch (err) {
+    if (err instanceof UsageError) { out.error(err.message, err.hint); return EXIT.USAGE; }
+    if (err?.code === 'ABORTED') { out.error('no password entered'); return EXIT.USAGE; }
+    throw err;
+  }
+
+  const openState = deps.openState ?? (await import('../core/state.js')).openState;
+  if (previous && (previous.tenant !== config.tenant || previous.gateway !== config.gateway)) {
+    const oldDir = safe(() => openState({ home: io.home, tenant: previous.tenant, gateway: previous.gateway }).dir);
+    out.info(`This replaces gateway ${previous.gateway}. Its state and any buffered readings stay in ${oldDir ?? join(io.home, 'state')}.`);
+  }
+
+  try {
+    writeConfigAtomic(path, config, { home: io.home });
+  } catch (err) {
+    out.error(`cannot write ${path} (${err.code ?? err.message})`,
+      err.code === 'EACCES' || err.code === 'EPERM' ? 'Check that this user owns the directory, or choose another with SYNACL_GATEWAY_HOME.' : undefined);
+    return EXIT.RUNTIME;
+  }
+  out.info(`Saved ${path} (gateway ${config.gateway} on ${config.broker}).`);
+
+  const running = [config, previous].filter(Boolean)
+    .map((c) => safe(() => openState({ home: io.home, tenant: c.tenant, gateway: c.gateway }).lockHolder?.()))
+    .find((h) => h?.alive);
+
+  if (running) {
+    out.info(`synacl-gateway is already running for this gateway (pid ${running.pid}), so the connection check was skipped.`);
+    out.info(`Restart the service to pick up the new settings (sudo systemctl restart synacl-gateway, or kill -HUP ${running.pid}).`);
+    return EXIT.OK;
+  }
+  if (values['no-verify']) {
+    out.info('Connection check skipped (--no-verify).');
+  } else {
+    const verify = deps.verify ?? verifyConnection;
+    const clientId = `${config.gateway}-init-${randomBytes(2).toString('hex')}`;
+    out.info(`Checking the connection to ${config.broker} …`);
+    const res = await verify({ config, clientId });
+    if (!res.ok) {
+      out.error(res.message, res.hint);
+      out.error(`The settings were saved to ${path}. Fix the problem above and ${retry}${res.stage === 'tcp' ? `, or start anyway with "${prog} run" (it keeps retrying)` : ''}.`);
+      return EXIT.CONNECT;
+    }
+    out.info(`Connected: credentials accepted, ${res.grants.length}/${res.grants.length} subscriptions granted.`);
+  }
+
+  out.line();
+  out.line(`Next: ${prog} run`);
+  if (isNpx(deps.argv1 ?? process.argv[1])) {
+    out.line(`To keep it running in the background: npm i -g synacl-gateway, then ${prog} service install`);
+  } else {
+    out.line(`  or run it in the background:  ${prog} service install`);
+  }
+  return EXIT.OK;
+}
+
+/**
+ * Validates init's flags and builds the config.json to write: identity and TLS from `values`,
+ * everything else carried over from the file already at the path.
+ * @returns {Promise<{config: FileConfig, path: string, previous: Object|null}>}
+ * @throws {UsageError} a bad value (never quoting the password)
+ */
+export async function buildConfig(values, io, out, deps = {}) {
   const missing = ['broker', 'tenant', 'gateway', 'user'].filter((k) => values[k] === undefined).map((k) => `--${k}`);
   if (values.pass === undefined && !values['pass-stdin']) missing.push('--pass');
   if (missing.length) {

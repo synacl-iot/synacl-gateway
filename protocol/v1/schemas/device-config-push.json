@@ -1,0 +1,66 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://synacl.com/protocol/v1/schemas/device-config-push.json",
+  "title": "Device twin push (cloud -> directly connected device)",
+  "description": "The device twin's DESIRED settings for a directly connected device (protocol mqtt-direct), published on `tenants/{tenantId}/devices/{deviceId}/config/push` (QoS 1, never retained). Sent in reply to every config/request (see device-config-request) and right after a person saves the twin in the app. Exactly one of two shapes. (1) FULL: `{version, desired}` — the WHOLE desired object, not a delta: apply every key you support, treat a key that is no longer listed as removed (fall back to your own default), then send config/request again with this `version`, your reported values and, under `refused`, each key you did not take with a short reason. `version` grows by one each time a person changes the twin; `{\"version\":0,\"desired\":{}}` means nobody has set anything (you get it only if your request claimed a version the platform doesn't have). (2) UNCHANGED: `{version, unchanged:true}` when your request's `version` already equals the current one, 0 included (a request without `version` holds 0) — keep running what you have, and do not acknowledge it. Every exchange ends with this reply. Desired keys and values follow the same limits as reported (keys `^[A-Za-z][A-Za-z0-9_.-]{0,63}$`, at most 64, values a number, a string of at most 256 characters or a boolean, at most 4096 bytes serialized). The backend does not validate what it publishes — this schema documents it. New optional keys may be added within v1; ignore keys you do not use.",
+  "oneOf": [
+    {
+      "$ref": "#/definitions/full"
+    },
+    {
+      "$ref": "#/definitions/unchanged"
+    }
+  ],
+  "definitions": {
+    "full": {
+      "title": "Full desired settings",
+      "type": "object",
+      "required": [
+        "version",
+        "desired"
+      ],
+      "properties": {
+        "version": {
+          "description": "The desired version. Echo it in your next config/request once applied.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "desired": {
+          "description": "Setting name -> the value a person wants the device to run, in the order they set them.",
+          "type": "object",
+          "maxProperties": 64,
+          "propertyNames": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+          },
+          "additionalProperties": {
+            "type": [
+              "number",
+              "string",
+              "boolean"
+            ],
+            "maxLength": 256
+          }
+        }
+      }
+    },
+    "unchanged": {
+      "title": "Unchanged",
+      "type": "object",
+      "required": [
+        "version",
+        "unchanged"
+      ],
+      "properties": {
+        "version": {
+          "description": "The current desired version, which the device already holds (0 = nothing has ever been set).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unchanged": {
+          "type": "boolean",
+          "const": true
+        }
+      }
+    }
+  }
+}

@@ -10,7 +10,7 @@ You need **Node.js 22** (the CI also runs the suite on 20 and 24, and the releas
 git clone https://github.com/synacl-iot/synacl-gateway.git
 cd synacl-gateway
 npm ci                        # exact versions from package-lock.json
-npm test                      # 445 tests with node:test, about 30 s
+npm test                      # 497 tests with node:test, about 40 s
 npm run conformance           # the 23 protocol scenarios against the scripted platform
 node bin/synacl-gateway.js --help
 ```

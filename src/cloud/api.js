@@ -1,4 +1,4 @@
-// A small client for the Synacl REST API, used by `doctor` only.
+// A small client for the Synacl REST API, used by `doctor` and `login`.
 //
 // The access token lives in this closure and nowhere else: it is never logged, never written to
 // disk and never part of an error message. Every call has a timeout. Responses are returned as
@@ -8,13 +8,14 @@
 const DEFAULT_TIMEOUT_MS = 15_000;
 
 export class ApiError extends Error {
-  /** @param {string} message @param {{status?: number, code?: string, path?: string}} [info] */
-  constructor(message, { status, code, path } = {}) {
+  /** @param {string} message @param {{status?: number, code?: string, path?: string, retryAfter?: number}} [info] */
+  constructor(message, { status, code, path, retryAfter } = {}) {
     super(message);
     this.name = 'ApiError';
     if (status !== undefined) this.status = status;
     if (code !== undefined) this.code = code;
     if (path !== undefined) this.path = path;
+    if (retryAfter !== undefined) this.retryAfter = retryAfter;
   }
 }
 
@@ -67,7 +68,10 @@ export function createCloudApi({ base, fetch: fetchImpl = globalThis.fetch, time
       // Only the platform's own short message is repeated — never the request.
       const msg = data && typeof data.message === 'string' ? data.message.slice(0, 200)
         : data && data.error && typeof data.error.code === 'string' ? data.error.code : `HTTP ${res.status}`;
-      throw new ApiError(`${method} ${path}: ${msg}`, { status: res.status, code: data && data.error && data.error.code, path });
+      // `error` is an object with a code on most routes, a bare string on /pair/* ('slow_down').
+      const code = data && (typeof data.error === 'string' ? data.error : data.error && data.error.code);
+      const after = Number(res.headers && typeof res.headers.get === 'function' ? res.headers.get('retry-after') : NaN);
+      throw new ApiError(`${method} ${path}: ${msg}`, { status: res.status, code: code || undefined, path, retryAfter: Number.isFinite(after) && after >= 0 ? after : undefined });
     }
     return data;
   }
@@ -101,6 +105,23 @@ export function createCloudApi({ base, fetch: fetchImpl = globalThis.fetch, time
     /** GET /platform/status?sid=… (public) → {version, maintenance, features: {key: {enabled}}}. */
     async platformStatus(sid) {
       return call('GET', '/platform/status', { auth: false, query: { sid } });
+    },
+
+    /**
+     * POST /pair/start (public; 404 while terminal login is off) → {device_code, user_code,
+     * verification_uri, expires_in, interval}. The device code is a credential: never print it.
+     */
+    async pairStart(reported) {
+      return call('POST', '/pair/start', { body: reported, auth: false });
+    },
+
+    /**
+     * POST /pair/poll → {status: 'pending'|'denied'|'expired'} or, once, {status: 'approved',
+     * broker, tenant, gateway, username, password, api, name}; 429 (ApiError code 'slow_down')
+     * when polled faster than the interval. The code travels in the body, never the path.
+     */
+    async pairPoll(deviceCode) {
+      return call('POST', '/pair/poll', { body: { device_code: deviceCode }, auth: false });
     },
 
     /** GET /devices/user/:tenant?kind=device → the account's devices (records include `conn`: whitelist!). */

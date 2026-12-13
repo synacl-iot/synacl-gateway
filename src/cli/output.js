@@ -81,6 +81,12 @@ export function redactingStream(target, secrets) {
   for (const k of ['isTTY', 'columns', 'rows', 'fd']) {
     if (target[k] !== undefined) Object.defineProperty(stream, k, { get: () => target[k], enumerable: true });
   }
+  /** A secret learned after start-up (a key read from a file, a password from the platform). */
+  stream.addSecret = (s) => {
+    if (typeof s !== 'string' || s.length < 6 || list.includes(s)) return;
+    list.push(s);
+    list.sort((a, b) => b.length - a.length);
+  };
   return stream;
 }
 

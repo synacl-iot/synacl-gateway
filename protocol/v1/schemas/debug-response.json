@@ -135,6 +135,21 @@
         "type": "string",
         "maxLength": 512
       }
+    },
+    "board": {
+      "description": "ESP32-S3 line: the firmware image line (`esp32s3`). Absent on classic firmware.",
+      "type": "string",
+      "maxLength": 32
+    },
+    "freePsram": {
+      "description": "ESP32-S3 line: free PSRAM in bytes right now.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "minFreePsram": {
+      "description": "ESP32-S3 line: the lowest free PSRAM since boot, in bytes.",
+      "type": "integer",
+      "minimum": 0
     }
   },
   "additionalProperties": false

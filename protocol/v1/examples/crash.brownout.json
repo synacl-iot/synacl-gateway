@@ -1,0 +1,10 @@
+{
+  "ts": 1758801700000,
+  "reason": "brownout",
+  "uptimeMs": 604800000,
+  "fw": "1.5.7",
+  "crumbs": {
+    "task": "loopTask",
+    "freeHeap": 88120
+  }
+}

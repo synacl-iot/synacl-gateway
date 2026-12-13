@@ -1,0 +1,20 @@
+{
+  "command": "bus/scan",
+  "correlationId": "4f1c8a2e-9b7d-4e3a-a1c5-2d6f8b9e0a11",
+  "bauds": [
+    115200,
+    9600,
+    19200,
+    38400
+  ],
+  "parity": [
+    "N"
+  ],
+  "ids": [
+    1,
+    247
+  ],
+  "timeoutMs": 120,
+  "fc": 3,
+  "ident": true
+}

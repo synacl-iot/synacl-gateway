@@ -1,0 +1,8 @@
+{
+  "command": "blelink/forget",
+  "correlationId": "b7e4c2a1-5d3f-4a9e-8c7b-6f5e4d3c2b1a",
+  "v": 2,
+  "kid": "a1b2c3d4",
+  "b": "eyJ0IjoiZm9yZ2V0Iiwic2VxIjo5LCJub3ciOjE3NjQwMDAxMDB9",
+  "mac": "9yS9Dj_LTTidrBT8hUgNhg"
+}

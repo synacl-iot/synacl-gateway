@@ -1,0 +1,44 @@
+{
+  "correlationId": "4f1c8a2e-9b7d-4e3a-a1c5-2d6f8b9e0a11",
+  "phase": "done",
+  "done": 988,
+  "total": 988,
+  "durationMs": 121430,
+  "ts": 1758801722000,
+  "found": [
+    {
+      "id": 1,
+      "baud": 9600,
+      "parity": "N",
+      "replyMs": 11,
+      "status": "ok",
+      "ident": {
+        "vendor": "Schneider Electric",
+        "product": "ATV320",
+        "rev": "1.6"
+      }
+    },
+    {
+      "id": 5,
+      "baud": 9600,
+      "parity": "N",
+      "replyMs": 14,
+      "status": "exc",
+      "exc": 2
+    },
+    {
+      "id": 17,
+      "baud": 19200,
+      "parity": "E",
+      "replyMs": 6,
+      "status": "ok"
+    },
+    {
+      "id": 17,
+      "baud": 9600,
+      "parity": "N",
+      "replyMs": 9,
+      "status": "crc"
+    }
+  ]
+}

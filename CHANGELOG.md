@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- `sgw`, a short name for the CLI (the same program; `package.json` `bin`). The top-level help names the program the way it was started (a wrapper script that starts the entry file by its own path says which name it was with `SYNACL_GATEWAY_ARGV0=sgw|synacl-gateway`; any other value is ignored).
+- `login` — connect a machine without copying a password: it prints `Open <link page> and enter code XXXX-XXXX`, a person signed in to the app types the code and approves, which creates a new software gateway in their workspace, and `login` then writes the same `config.json` `init` writes and runs the same connection check. Polls at the interval the platform sets (5 s more after each `slow_down`), keeps waiting until the platform says the code expired, and saves nothing when it is denied, expires or Ctrl-C ends the wait. Refuses to replace an existing gateway without `--force`. `--name` suggests the gateway's name, `--api` / `SYNACL_API` the platform (https unless local). Works where the platform has terminal login turned on; elsewhere it says `terminal login is not available on this server yet; use the line from Gateways → Add gateway`. Exit 0 ok, 1 denied/expired/not available, 2 usage, 3 platform or broker unreachable, 130 cancelled.
+- `wrap` — run a command and report it to a heartbeat monitor: `sgw wrap [--key <key> | --monitor <name>] [--output failure|always|never] [-q] -- <command> [args…]`. A start ping as the command starts, then its exit code and run time, with the last 256 characters of its output (colours and control characters removed) when it failed. The exit code is always the command's own (128+n after a signal, 127 not found, 126 not runnable), whatever happens to the report: 3 tries within about 20 s, then one line on stderr (`-q` silences it). The output passes through untouched; SIGINT, SIGTERM and SIGHUP are forwarded; no shell is involved. The key comes from `--key`, else `--monitor <name>` in `$SYNACL_GATEWAY_HOME/ping.json`, else `SYNACL_PING_KEY`, and is never printed; `SYNACL_PING_URL` overrides `https://ping.synacl.com`.
+
+### Changed
+
+- `protocol/v1/` synced with [synacl.com/protocol/v1](https://synacl.com/protocol/v1/) (#6): 33 schemas (9 new: `gateway-cmd-ack`, `crash`, `bus-tap`, `bus-scan`, `bus-capture`, `blelink-audit`, `blelink-audit-entries`, `device-config-request`, `device-config-push`), 106 examples (41 new) and 36 topics (8 new); 10 files changed upstream, none removed. What the gateway sends and does is unchanged: the new topics and gateway commands belong to firmware features this gateway does not implement (bus port, crash reports, Bluetooth phone link, device twin, job acknowledgements), it ignores those commands as before, and the new `config/request` keys `mh` / `jh` are optional. `data` and `data-backfill` now state the platform's bounds — at most 256 values per message, tag names up to 128 characters, string values up to 1024 — so a reading outside them is reported as an invalid outbound message (the platform rejects such a message whole). The built-in drivers stay inside them.
+
 ## [0.1.1] - 2026-10-05
 
 ### Fixed

@@ -32,15 +32,20 @@
             "minimum": 0
           },
           "values": {
-            "description": "Tag name -> value, as in the live `data` message.",
+            "description": "Tag name -> value, as in the live `data` message, with the same bounds (at most 256 entries, keys to 128 characters, string values to 1024).",
             "type": "object",
             "minProperties": 1,
+            "maxProperties": 256,
+            "propertyNames": {
+              "maxLength": 128
+            },
             "additionalProperties": {
               "type": [
                 "number",
                 "boolean",
                 "string"
-              ]
+              ],
+              "maxLength": 1024
             }
           },
           "q": {

@@ -1,0 +1,9 @@
+{
+  "version": 8,
+  "reported": {
+    "interval": 60,
+    "setpoint": 22.5,
+    "heater.enabled": true,
+    "fw": "1.4.2"
+  }
+}

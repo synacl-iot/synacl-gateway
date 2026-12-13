@@ -10,12 +10,12 @@ const v = createValidators();
 test('every schema compiles', () => {
   const files = readdirSync(`${dir}schemas`).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort();
   assert.deepEqual([...v.names()].sort(), files);
-  assert.equal(files.length, 24);
+  assert.equal(files.length, 33);
 });
 
 test('every vendored example validates against its schema', () => {
   const examples = readdirSync(`${dir}examples`).filter((f) => f.endsWith('.json'));
-  assert.equal(examples.length, 65);
+  assert.equal(examples.length, 106);
   for (const f of examples) {
     const schema = f.split('.')[0];
     const r = v.validate(schema, JSON.parse(readFileSync(`${dir}examples/${f}`, 'utf8')));

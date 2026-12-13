@@ -10,10 +10,10 @@ test('version is plain semver (the platform parses it as a firmware version)', (
   assert.match(version, /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/);
 });
 
-test('the vendored protocol has its 24 schemas, 65 examples and the topic table', () => {
-  assert.equal(readdirSync(`${root}protocol/v1/schemas`).filter((f) => f.endsWith('.json')).length, 24);
-  assert.equal(readdirSync(`${root}protocol/v1/examples`).filter((f) => f.endsWith('.json')).length, 65);
+test('the vendored protocol has its 33 schemas, 106 examples and the topic table', () => {
+  assert.equal(readdirSync(`${root}protocol/v1/schemas`).filter((f) => f.endsWith('.json')).length, 33);
+  assert.equal(readdirSync(`${root}protocol/v1/examples`).filter((f) => f.endsWith('.json')).length, 106);
   const topics = JSON.parse(readFileSync(`${root}protocol/v1/topics.json`, 'utf8'));
-  assert.equal(topics.topics.length, 28);
+  assert.equal(topics.topics.length, 36);
   assert.equal(topics.prefix, 'tenants/{tenantId}/sources/gateway/{chipId}');
 });

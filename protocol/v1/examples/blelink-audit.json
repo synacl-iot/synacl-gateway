@@ -1,0 +1,7 @@
+{
+  "v": 2,
+  "seq": 41,
+  "e": "[{\"ts\":1764000050000,\"up\":3605,\"jti\":\"0011223344556677\",\"scope\":3,\"op\":\"hello_ok\",\"result\":\"ok\",\"rssi\":-61},{\"ts\":1764000051000,\"up\":3606,\"jti\":\"0011223344556677\",\"scope\":3,\"op\":\"live\",\"result\":\"ok\",\"rssi\":-60},{\"ts\":1764000090000,\"up\":3645,\"jti\":null,\"scope\":0,\"op\":\"hello_fail\",\"result\":\"error\",\"err\":\"AUTH_FAILED\",\"rssi\":-72}]",
+  "dropped": 0,
+  "mac": "PwugU9oHQFo4YMeU_XgS5g"
+}

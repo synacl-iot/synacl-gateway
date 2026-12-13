@@ -1,0 +1,43 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://synacl.com/protocol/v1/schemas/device-config-request.json",
+  "title": "Device twin request (directly connected device)",
+  "description": "A directly connected device (protocol mqtt-direct) states the settings it runs and asks for its twin on `tenants/{tenantId}/devices/{deviceId}/config/request`; the answer arrives on `…/config/push` (see device-config-push). The device twin is per device: DESIRED settings a person sets in the app, and REPORTED settings the device says it runs. Send this request on every boot AND every reconnect (config/push is never retained), and again after applying a push: that second request IS the acknowledgement, so it must carry the version you just applied and any keys you refused. Every key is optional and `{}` is a valid request meaning 'I hold nothing, send my twin'. Each request REPLACES what the platform stored as reported: send everything you run every time, not a delta. Up to 5 requests per device are handled in any 10 seconds, enough for the boot request and its acknowledgement; more are dropped without a reply, so never re-send in a loop. Limits (also for desired): keys match `^[A-Za-z][A-Za-z0-9_.-]{0,63}$`, at most 64 keys, values are a finite number, a string of at most 256 characters or a boolean, and the serialized `reported` object and the serialized `refused` object are each at most 4096 bytes of UTF-8 — a request breaking any of them is dropped whole, like any payload that fails validation. The backend validates with Ajv `removeAdditional: true`: an undeclared top-level key is silently dropped, not rejected.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "description": "The desired version this device last applied (the `version` of the last config/push it acted on). 0 or absent = none. When it equals the current desired version (and that is 1 or more) the reply is a short `{\"version\":N,\"unchanged\":true}`.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "reported": {
+      "description": "Setting name -> the value the device runs now. Include keys you only report (e.g. `fw`), which the app shows as reported-only. Absent = an empty set.",
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": {
+        "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+      },
+      "additionalProperties": {
+        "type": [
+          "number",
+          "string",
+          "boolean"
+        ],
+        "maxLength": 256
+      }
+    },
+    "refused": {
+      "description": "Keys of the applied `version` that the device did NOT take, each with a short human-readable reason (at most 200 characters) shown to the person, e.g. `{\"setpoint\":\"out of range 0-40\"}`. Absent or `{}` = everything was taken.",
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": {
+        "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 200
+      }
+    }
+  },
+  "additionalProperties": false
+}
