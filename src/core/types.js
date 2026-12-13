@@ -98,6 +98,8 @@
  * @property {{caFile: string|null, rejectUnauthorized: boolean}} tls
  * @property {string[]} drivers  Extra driver packages (npm names or absolute paths).
  * @property {string|null} driverDir  Where extra drivers are installed (default `$HOME/.synacl-gateway/drivers`).
+ * @property {string[]} [driverOverrides]  Protocols a package from `drivers` may take over from a built-in
+ *   driver (e.g. ["modbus-tcp"]). Without it a package never serves a built-in's protocol.
  * @property {Object<string, Object>} [driverOptions]  Per third-party driver options, keyed by driver
  *   name (`ctx.options` for that driver). Built-ins read `host` / `bridge` / `exec` / `docker` below instead.
  * @property {number|null} configCap  Opt-in chunked config pull (bytes per MQTT message). null = off.
@@ -192,7 +194,8 @@
 /**
  * The set of drivers a running gateway can use (src/drivers/index.js). Built-ins register
  * first; packages listed in `config.drivers` load after them — none when someone else could
- * change config.json — (a later driver for the same protocol wins, with a warning).
+ * change config.json — and take a built-in's protocol only when `config.driverOverrides` lists
+ * it (between packages, a later driver for the same protocol wins, with a warning).
  * @typedef {Object} DriverRegistry
  * @property {() => string[]} protocols  Every protocol some driver serves — this becomes the
  *   capability report's `protocols` list.

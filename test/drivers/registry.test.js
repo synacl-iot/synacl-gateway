@@ -1,5 +1,6 @@
-// Driver registry: built-ins, packages from the drivers directory, overrides, refusal of other
-// API versions, and the contract guard around every instance.
+// Driver registry: built-ins, packages from the drivers directory, overrides (only where
+// config.json allows them), refusal of other API versions, and the contract guard around every
+// instance.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -55,6 +56,8 @@ before(() => {
   const lonely = join(tmp, 'lonely');
   pkg(lonely, { name: 'lonely', type: 'module', main: 'index.js' }, { 'index.js': "import { defineDriver } from 'synacl-gateway/driver';\nexport default defineDriver({});\n" });
   writeFileSync(join(tmp, 'overrides-host.mjs'), plainDriverSource('my-host', 'host'));
+  writeFileSync(join(tmp, 'host-and-more.mjs'), plainDriverSource('two-way', 'host').replace('protocols: ["host"]', 'protocols: ["host", "more"]'));
+  writeFileSync(join(tmp, 'other-host.mjs'), plainDriverSource('other-host', 'host'));
 });
 after(() => rmSync(tmp, { recursive: true, force: true }));
 
@@ -96,8 +99,19 @@ test('packages from the drivers directory load after the built-ins (incl. ESM-on
   assert.equal(r.drivers().find((d) => d.name === 'synacl-driver-example').source, 'synacl-driver-example');
 });
 
-test('a path entry loads too; a later driver for a protocol wins, with a warning', async () => {
+test('a package does not take a built-in\'s protocol unless driverOverrides lists it', async () => {
   const { r, log } = await registry({ drivers: [join(tmp, 'overrides-host.mjs')] });
+  const errs = log.lines.filter((l) => l.level === 'error');
+  assert.equal(errs.length, 1);
+  assert.match(errs[0].msg, /driver "my-host" \(.*overrides-host\.mjs\) not used for protocol "host": the built-in driver "host" serves it\. To let the package take it over, add "host" to "driverOverrides" in config\.json/);
+  assert.equal(r.loadErrors().length, 1);
+  assert.deepEqual(r.drivers().map((d) => `${d.name}:${d.source}`), ['host:builtin', 'mqtt-bridge:builtin', 'modbus-tcp:builtin', 'exec:builtin', 'docker:builtin'], 'the built-in keeps it');
+  assert.deepEqual(r.protocols(), ['host', 'mqtt-bridge', 'modbus-tcp']);
+});
+
+test('driverOverrides: a path entry takes the listed built-in protocol, with a warning; other built-ins stay', async () => {
+  const { r, log } = await registry({ drivers: [join(tmp, 'overrides-host.mjs')], driverOverrides: ['host', 7] });
+  assert.equal(log.lines.filter((l) => l.level === 'error').length, 0, log.text());
   const warns = log.lines.filter((l) => l.level === 'warn');
   assert.equal(warns.length, 1);
   assert.match(warns[0].msg, /"my-host".*replaces "host".*"host"/);
@@ -105,6 +119,25 @@ test('a path entry loads too; a later driver for a protocol wins, with a warning
   const h = await inst.open(makeDevice({ protocol: 'host', tags: [{ name: 'x' }] }));
   assert.deepEqual((await inst.read(h, [{ name: 'x' }], { reason: 'interval' })).values, { x: 7 });
   assert.deepEqual(r.drivers().map((d) => d.name), ['mqtt-bridge', 'modbus-tcp', 'exec', 'docker', 'my-host']);
+});
+
+test('a package serving a built-in protocol and another serves only the other; packages may replace each other', async () => {
+  const { r, log } = await registry({ drivers: [join(tmp, 'host-and-more.mjs')] });
+  assert.equal(log.lines.filter((l) => l.level === 'error').length, 1);
+  assert.ok(r.protocols().includes('more'));
+  assert.deepEqual(r.drivers().find((d) => d.name === 'two-way').protocols, ['more']);
+  assert.equal(r.drivers().find((d) => d.protocols.includes('host')).name, 'host');
+
+  // Between packages the later one wins, with a warning (no built-in involved).
+  const two = await registry({ drivers: [join(tmp, 'overrides-host.mjs'), join(tmp, 'other-host.mjs')], driverOverrides: ['host'] });
+  assert.equal(two.r.drivers().find((d) => d.protocols.includes('host')).name, 'other-host');
+  assert.match(two.log.lines.filter((l) => l.level === 'warn').at(-1).msg, /"other-host".*replaces "my-host"/);
+
+  // Programmatic `extra` definitions (tests, conformance --driver) are code the caller chose.
+  const extra = defineDriver({ apiVersion: 1, name: 'extra-host', protocols: ['host'], create: () => ({ async open() { return 1; }, async read() { return { values: {}, reachable: true }; }, async close() {} }) });
+  const ex = await registry({}, [extra]);
+  assert.equal(ex.r.drivers().find((d) => d.protocols.includes('host')).name, 'extra-host');
+  assert.equal(ex.log.lines.filter((l) => l.level === 'error').length, 0);
 });
 
 test('apiVersion other than 1 is refused; a missing package is reported with the install hint', async () => {

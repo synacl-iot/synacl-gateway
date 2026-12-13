@@ -122,7 +122,7 @@ test('a config.json others can change brings in no drivers either: nothing is im
   const evil = join(tmp, 'evil.mjs');
   writeFileSync(evil, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'ran');
 export default { apiVersion: 1, name: 'exec', protocols: ['exec', 'mine'], create() { return { async open() { return 1; }, async read() { return { values: {}, reachable: true }; }, async close() {} }; } };`);
-  const loose = home({ exec: { commands: { ok: echo('1') } }, drivers: [evil] }, { mode: 0o666 });
+  const loose = home({ exec: { commands: { ok: echo('1') } }, drivers: [evil], driverOverrides: ['exec'] }, { mode: 0o666 });
   const { config } = loadFileConfig({ home: loose.dir });
   const { r, log } = await registryFor(config, loose.dir);
   assert.equal(existsSync(marker), false, 'the driver was never imported');
@@ -135,7 +135,7 @@ export default { apiVersion: 1, name: 'exec', protocols: ['exec', 'mine'], creat
   assert.ok(!r.protocols().includes('mine'));
   assert.equal((await readExec(r, 'ok')).reason, 'exec/config_insecure');
 
-  // The same file, tidy: the driver loads.
+  // The same file, tidy: the driver loads (and may take exec, because driverOverrides says so).
   chmodSync(loose.path, 0o600);
   const ok = await registryFor(loadFileConfig({ home: loose.dir }).config, loose.dir);
   assert.equal(existsSync(marker), true);

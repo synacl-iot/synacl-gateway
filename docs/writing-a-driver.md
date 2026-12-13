@@ -28,7 +28,7 @@ export default defineDriver({
 
 `defineDriver` validates the definition when the package is imported and throws a `DriverError` naming every problem, so a malformed package fails at load time with a clear message instead of misbehaving inside the scheduler. `validateDriverDefinition(def)` returns the same list without throwing. `apiVersion` is `1`; the gateway refuses any other value.
 
-**Protocols** are the platform's protocol names. The gateway includes them in the capability report it sends on every connect, and the Synacl app only offers a device protocol on a gateway that reported it — but the app has to know the protocol in the first place. A driver therefore usually serves a protocol the platform already has (the example serves `http`), or replaces a built-in: a driver listed in `config.json` that serves the same protocol as a built-in wins, with a warning in the log.
+**Protocols** are the platform's protocol names. The gateway includes them in the capability report it sends on every connect, and the Synacl app only offers a device protocol on a gateway that reported it — but the app has to know the protocol in the first place. A driver therefore usually serves a protocol the platform already has (the example serves `http`), or replaces a built-in — but only where `config.json` allows it: a driver listed in `drivers` takes a protocol a built-in serves only when that protocol is in `driverOverrides` (`"driverOverrides": ["modbus-tcp"]`), and then with a warning in the log. Otherwise the built-in keeps the protocol, the driver serves only its other protocols, and the log says how to allow it. (Between two listed drivers, the later one wins, with a warning.)
 
 **Capabilities** are merged into the capability report: `modbusFormats: true` if the driver decodes the 32-bit Modbus formats, `sensorModels: { '<bus>': ['model', …] }` for sensor drivers. Anything else is ignored.
 
@@ -159,7 +159,8 @@ Load problems are logged at start-up and never stop the gateway; devices of the 
 | `driver "x" not loaded: it imports synacl-gateway, which is not installed next to it (run: npm i --prefix …/drivers synacl-gateway)` | The peer dependency was not installed (older npm, or `--omit=peer`). |
 | `driver "x" not loaded: … is an ES module: name it .mjs or add "type": "module" to its package.json` | See Packaging. |
 | `driver "x" refused: apiVersion must be 1 …` | The definition failed validation; the message lists every problem. |
-| `driver "x" (x) replaces "host" (builtin) for protocol "host"` | Intended: a third-party driver overrides a built-in. |
+| `driver "x" (x) not used for protocol "host": the built-in driver "host" serves it. To let the package take it over, add "host" to "driverOverrides" in config.json` | The driver claims a built-in's protocol and `config.json` does not allow it; the built-in keeps it. |
+| `driver "x" (x) replaces "host" (builtin) for protocol "host"` | Intended: `driverOverrides` lists `host`, so the driver overrides the built-in. |
 | `…/config.json: refusing its drivers (1): it is writable by … Fix: chmod 600 …` | No driver from `config.json` was loaded: someone other than the gateway's user could change it. |
 | `driver x: create() failed: …` | `create(ctx)` threw; the driver is disabled for this run. |
 

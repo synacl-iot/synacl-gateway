@@ -1,12 +1,16 @@
 // The driver registry: which driver serves which protocol for a running gateway.
 //
 // Built-ins register first, then the packages listed in config.json `drivers`, then any
-// `extra` definitions handed in programmatically (tests, `conformance --driver`). A later
-// driver for a protocol replaces an earlier one, with a warning. Third-party drivers are
-// loaded in-process with full trust — they are code the operator chose to install — so
-// config.json is judged ONCE, here (src/core/config-trust.js): when someone other than the
-// gateway's user could change it, neither its `drivers` nor its `exec` commands are used: one
-// error line says so, and loadErrors() / `status` / `doctor` report it.
+// `extra` definitions handed in programmatically (tests, `conformance --driver`). Third-party
+// drivers are loaded in-process with full trust — they are code the operator chose to install —
+// so two rules guard the choosing:
+//   - config.json is judged ONCE, here (src/core/config-trust.js). When someone other than the
+//     gateway's user could change it, neither its `drivers` nor its `exec` commands are used:
+//     one error line says so, and loadErrors() / `status` / `doctor` report it.
+//   - A package from `drivers` does not take a protocol a built-in serves unless config.json
+//     lists that protocol in `driverOverrides`; without it the built-in keeps the protocol and the
+//     package serves only its others. Between packages (and for `extra`), a later driver for a
+//     protocol replaces an earlier one, with a warning.
 //
 // Every instance handed out is wrapped so the core can rely on the contract even when a
 // third-party driver is sloppy: handles are tracked (closeAll works), read results are
@@ -321,7 +325,10 @@ export async function createDriverRegistry({ config = {}, home, log, clock, sign
   const byProtocol = new Map();
   const errors = [];
 
-  const register = (def, source) => {
+  // Protocols config.json lets a package from `drivers` take from a built-in.
+  const overridable = new Set(Array.isArray(config.driverOverrides) ? config.driverOverrides.filter((p) => typeof p === 'string') : []);
+
+  const register = (def, source, { fromConfig = false } = {}) => {
     const problems = validateDriverDefinition(def);
     if (problems.length) {
       const name = def && typeof def.name === 'string' ? `"${def.name}"` : `from ${source}`;
@@ -331,14 +338,23 @@ export async function createDriverRegistry({ config = {}, home, log, clock, sign
       return;
     }
     const entry = { def, source, instance: null, failed: false };
-    entries.push(entry);
+    let serves = 0;
     for (const p of def.protocols) {
       const prev = byProtocol.get(p);
+      if (fromConfig && prev?.source === 'builtin' && !overridable.has(p)) {
+        const msg = `driver "${def.name}" (${source}) not used for protocol "${p}": the built-in driver "${prev.def.name}" serves it. `
+          + `To let the package take it over, add "${p}" to "driverOverrides" in config.json`;
+        baseLog.error(msg);
+        errors.push({ spec: source, error: msg });
+        continue;
+      }
       if (prev && prev.def !== def) {
         baseLog.warn(`driver "${def.name}" (${source}) replaces "${prev.def.name}" (${prev.source}) for protocol "${p}"`);
       }
       byProtocol.set(p, entry);
+      serves++;
     }
+    if (serves) entries.push(entry);
   };
 
   for (const def of builtins) register(def, 'builtin');
@@ -366,7 +382,7 @@ export async function createDriverRegistry({ config = {}, home, log, clock, sign
     }
     try {
       const { def } = await loadDriverPackage(spec, { driverDir, home: gatewayHome });
-      register(def, spec);
+      register(def, spec, { fromConfig: true });
     } catch (err) {
       const msg = `driver "${spec}" not loaded: ${err?.message ?? err}`;
       baseLog.error(msg);

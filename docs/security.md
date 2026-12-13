@@ -88,7 +88,7 @@ On a host, socket access usually means adding the gateway's user to the `docker`
 
 A third-party driver from `config.json` is loaded in-process, as your user, with everything the gateway process can do — the network, the filesystem, `config.json`. Its code runs the moment it is imported. The gateway wraps a driver to keep the wire contract honest (it drops unusable values, caps reasons, tracks handles), not to contain it. Install only drivers you would run as yourself, pin their versions, and read the source of anything small.
 
-No driver is loaded from a `config.json` that someone other than the gateway's user could change (see Commands above).
+Two guards sit in front of that: no driver is loaded from a `config.json` that someone other than the gateway's user could change (see Commands above), and a driver does not take over a protocol a built-in driver serves — `modbus-tcp`, `exec`, `docker`, … — unless `config.json` lists that protocol in `driverOverrides`.
 
 ## Under systemd
 
