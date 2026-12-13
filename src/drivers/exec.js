@@ -289,7 +289,9 @@ export function runCommand(cmd, { spawn = defaultSpawn, platform = process.platf
       }
       chunks.push(chunk);
     });
-    child.once('error', (err) => {
+    child.stdout?.on('error', () => { /* the pipe closes with the process; 'close' reports */ });
+    // A persistent listener: an 'error' without one (a failed kill, say) would crash the gateway.
+    child.on('error', (err) => {
       // Emitted when the program could not be started (no pid); other errors end in 'close'.
       if (!child.pid) finish(cannotStart(err));
     });

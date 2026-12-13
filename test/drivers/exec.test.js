@@ -149,6 +149,11 @@ test('a signal death is 128 + n; a missing program is exec/exit_127 even with pa
   assert.deepEqual(res.values, { k: 143 });
   assert.deepEqual(res.errors, { m: 'exec/exit_127: program not found' });
   assert.match(log.text(), /command "missing" cannot start .*no-such-program \(ENOENT\) \(exec\/exit_127\)/);
+  const notExecutable = join(tmp, 'not-executable.sh');
+  writeFileSync(notExecutable, '#!/bin/sh\necho 1\n');
+  chmodSync(notExecutable, 0o644);
+  const { drv: d2 } = setup({ noexec: { argv: [notExecutable] } });
+  assert.deepEqual((await readOnce(d2, tags(['n', 'noexec']))).errors, { n: 'exec/exit_126: the program cannot be run (EACCES)' });
 });
 
 // ─── what the child gets ─────────────────────────────────────────────────────────────────
