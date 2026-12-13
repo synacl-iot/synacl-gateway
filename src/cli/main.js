@@ -5,7 +5,7 @@
 /** @typedef {import('../core/types.js').CliIO} CliIO */
 
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { EXIT } from './args.js';
 import { flushStream, redactingStream } from './output.js';
 import { version } from '../index.js';
@@ -20,9 +20,11 @@ const COMMANDS = {
   conformance: './conformance.js',
 };
 
-export const USAGE = `synacl-gateway ${version} — the reference gateway for the Synacl IoT platform
+/** The top-level help, naming the program the way it was started (`sgw` or `synacl-gateway`). */
+export function usage(prog = 'synacl-gateway') {
+  return `${prog} ${version} — the reference gateway for the Synacl IoT platform
 
-Usage: synacl-gateway <command> [options]
+Usage: ${prog} <command> [options]
 
 Commands:
   init          save the settings from Gateways → Connection Info and check them
@@ -41,6 +43,18 @@ Environment:
 Protocol: https://synacl.com/protocol/
 Source:   https://github.com/synacl-iot/synacl-gateway
 `;
+}
+
+export const USAGE = usage();
+
+/**
+ * `sgw` when started through the `sgw` alias (its bin link is argv[1]), else `synacl-gateway`.
+ * Only these two names are ever printed: argv[1] is a path and may say anything.
+ */
+export function programName(argv1) {
+  const name = basename(String(argv1 ?? '')).replace(/\.(c?m?js|cmd|ps1|exe)$/i, '').toLowerCase();
+  return name === 'sgw' ? 'sgw' : 'synacl-gateway';
+}
 
 /** `$SYNACL_GATEWAY_HOME`, default `~/.synacl-gateway`. */
 export function resolveHome(env = {}) {
@@ -55,12 +69,13 @@ export function resolveHome(env = {}) {
  */
 export async function main(argv, io, { load = (spec) => import(spec) } = {}) {
   const [cmd, ...rest] = argv;
-  if (cmd === undefined) { io.stderr.write(USAGE); return EXIT.USAGE; }
+  const text = usage(io.prog);
+  if (cmd === undefined) { io.stderr.write(text); return EXIT.USAGE; }
   if (cmd === '--version' || cmd === '-v' || cmd === 'version') { io.stdout.write(`${version}\n`); return EXIT.OK; }
-  if (cmd === '--help' || cmd === '-h') { io.stdout.write(USAGE); return EXIT.OK; }
+  if (cmd === '--help' || cmd === '-h') { io.stdout.write(text); return EXIT.OK; }
   if (cmd === 'help') {
     const topic = rest[0];
-    if (topic === undefined) { io.stdout.write(USAGE); return EXIT.OK; }
+    if (topic === undefined) { io.stdout.write(text); return EXIT.OK; }
     if (!Object.hasOwn(COMMANDS, topic)) return unknown(topic, io);
     return dispatch(topic, ['--help'], io, load);
   }
@@ -85,7 +100,7 @@ async function dispatch(cmd, args, io, load) {
 function unknown(cmd, io) {
   // Only repeat something shaped like a command name: a misplaced argument could be a password.
   const name = /^[a-z][a-z0-9-]{0,31}$/.test(cmd) ? ` "${cmd}"` : '';
-  io.stderr.write(`error: unknown command${name}\n\n${USAGE}`);
+  io.stderr.write(`error: unknown command${name}\n\n${usage(io.prog)}`);
   return EXIT.USAGE;
 }
 
@@ -116,6 +131,7 @@ export async function cli() {
     stdin: process.stdin,
     env,
     home: resolveHome(env),
+    prog: programName(process.argv[1]),
   };
   let code;
   try {

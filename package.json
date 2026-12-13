@@ -29,7 +29,8 @@
     "node": ">=20.11"
   },
   "bin": {
-    "synacl-gateway": "bin/synacl-gateway.js"
+    "synacl-gateway": "bin/synacl-gateway.js",
+    "sgw": "bin/synacl-gateway.js"
   },
   "exports": {
     ".": "./src/index.js",
