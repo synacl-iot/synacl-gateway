@@ -19,10 +19,13 @@ journalctl -u synacl-gateway -f        # the log (systemd); docker logs -f synac
 | `0` | fine | all |
 | `1` | a runtime error (the message starts with `error:`) | all |
 | `2` | usage: a bad flag, a missing or invalid setting, no `config.json` | all |
-| `3` | the broker could not be reached, or refused the credentials or the subscriptions | `init` |
+| `3` | the broker could not be reached, or refused the credentials or the subscriptions; for `login` also the platform | `init`, `login` |
 | `4` | a conformance scenario or driver check failed | `conformance` |
 | `5` | problems found | `doctor` |
 | `6` | another synacl-gateway is running for this gateway | `run` |
+| `130` | cancelled with Ctrl-C | `login` |
+
+`wrap` is the exception: it always exits with its command's own code (`128+n` when the command died of signal `n`, `127` when it was not found, `126` when it could not be run), whatever happened to the report.
 
 ## `init` errors
 
@@ -62,6 +65,39 @@ After saving, `init` connects once with its own client id and checks that the cr
 The settings stay saved, so once the cause is fixed you can run `synacl-gateway run` directly; when only the network was the problem, `run` keeps retrying on its own.
 
 If a gateway is already running with these settings, `init` skips the check and says `synacl-gateway is already running for this gateway (pid N), so the connection check was skipped.` — restart the service (`sudo systemctl restart synacl-gateway`) to pick up the new settings.
+
+## `login` errors
+
+`login` checks the platform before it shows a code, and refuses to touch an existing `config.json` without `--force`.
+
+| Message | What it means |
+|---|---|
+| `terminal login is not available on this server yet; use the line from Gateways → Add gateway` (exit `1`) | Terminal login is turned off on this Synacl server. Use the Connection Info line and `init`. |
+| `this machine is already set up as gateway <id> (…/config.json)` (exit `2`) | `login --force` pairs it as a new gateway; the old one stays in your account until you delete it. To keep the old one, just `run`. |
+| `cannot reach the platform at <url> (…)` (exit `3`) | No internet, DNS or proxy trouble, or a wrong `--api` / `SYNACL_API`. |
+| `--api must use https://: the gateway's broker password comes back over this connection` (exit `2`) | Plain `http://` is accepted only for an address on this machine or the local network. |
+| `too many login requests from this network; try again …` (exit `1`) | The platform limits how many codes one address may ask for in an hour. |
+| `the login was denied in the app; nothing was saved` (exit `1`) | Someone pressed Deny on the link page. |
+| `the code expired before it was approved; nothing was saved` (exit `1`) | A code is valid for 10 minutes. Run `login` again for a new one. |
+| `lost the connection to the platform (…); nothing was saved` (exit `3`) | The platform could not be reached until the code expired. |
+| `cancelled; nothing was saved` (exit `130`) | Ctrl-C while waiting. The code simply expires. |
+
+After the approval `login` is `init`: the same file, the same warnings and the same connection check (exit `3`, see above; the settings stay saved — check again with `doctor` rather than running `login` again, which would create another gateway).
+
+## `wrap` messages
+
+`wrap` never stops a command because of the report: a key or address problem makes it run the command unreported, with one line on stderr saying why.
+
+| Message | What it means |
+|---|---|
+| `put -- before the command` · `no command after --` · `use --key or --monitor, not both` · `--output must be failure, always or never` · `--key does not look like a ping key` (exit `2`, nothing runs) | The line itself is wrong. The key is the last part of the monitor's ping URL: letters, digits, `_` and `-`. |
+| `no ping key: pass --key <key> or --monitor <name>, or set SYNACL_PING_KEY` | No key from any source — under cron the environment is minimal, so prefer `--key` or `--monitor`. |
+| `no …/ping.json` · `no monitor "<name>" in …/ping.json` · `… is not valid JSON` | `--monitor` looks the key up in `$SYNACL_GATEWAY_HOME/ping.json`, `{"<name>": "<key>"}`. Under cron, `~` is the crontab owner's home. |
+| `warning: SYNACL_PING_KEY is set, so it is used and --monitor is not` | The environment variable comes before `--monitor`. Unset it for this job, or use `--key`. |
+| `warning: …/ping.json is readable by other users` | `chmod 600` it. `-q` hides warnings. |
+| `SYNACL_PING_URL must use https://` | Plain `http://` only to an address on this machine or the local network. |
+| `<command>: command not found` (exit `127`) · `<command>: cannot run it (EACCES)` (exit `126`) | No shell is involved: give the path, or `sh -c '…'`. On Windows a `.bat` or `.cmd` needs `cmd /c <file>`. |
+| `could not report the result to the monitor (…); the exit code (N) is the command's as always` | The ping address did not answer after 3 tries in about 20 seconds, or answered `404` (check the key). The monitor did not hear how this run ended. `-q` hides this line. |
 
 ## `run` and `status` errors
 

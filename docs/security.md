@@ -14,6 +14,8 @@ It cannot read or publish for other gateways or accounts (the broker refuses the
 - **Whoever holds the password can impersonate the gateway**: publish fabricated readings, status and alerts for its devices, acknowledge commands in its name, and receive everything the platform sends it — the commands meant for it and its device configuration, which for a Local MQTT bridge device carries the local broker's username and password. Connecting with the gateway's id also disconnects the real gateway (the broker allows one session per client id).
 - **Rotate it when in doubt.** An administrator rotates a gateway's credentials in the app; then run the new `init` line (`init` keeps your other settings) and restart the gateway. The old password stops working at once.
 
+`login` obtains the same credential without anyone copying it. It shows a code; a person signed in to the app types that code at `app.synacl.com/link`, sees the machine's address and rough location (as the platform saw them) and what the machine reported about itself (host name, OS, version), and approves. Approving creates a new software gateway in that person's workspace, and the platform hands its credential to the waiting `login` once, over HTTPS (`login` refuses a plain `http://` API outside the local network). The machine sends nothing but its host name (or `--name`), OS, CPU architecture and version. Approve only a code you started yourself, just now: Synacl will never ask you to approve a code.
+
 The account password `doctor` asks for is a different thing: it is your Synacl sign-in, used once to read what the platform sees. It is read with echo off (or from `SYNACL_PASSWORD`), the session token stays in memory for the duration of the command, and nothing of it is written anywhere. The sign-in is recorded on the account like any other.
 
 ## Where secrets live
@@ -28,6 +30,8 @@ All under `$SYNACL_GATEWAY_HOME` (`~/.synacl-gateway`, mode `0700`; `/data` in t
 | `state/<gateway>-<hash>/runtime.json`, `overrides.json`, `seq.json`, `run.lock` | operational state; no credentials | `0600` |
 | `driver-data/<driver>/` | whatever a driver stores | `0700` |
 
+`wrap` adds one more: `ping.json` holds heartbeat monitors' ping keys, `{"<name>": "<key>"}`. Keep it `0600` (`wrap` warns when other users can read it). A ping key can only report check-ins for its monitor — it cannot read anything or reach the account — but whoever has it can report a job as run, or as failed. On the command line (`--key`) it is visible to other users of the machine in `ps`; `ping.json` or `SYNACL_PING_KEY` keep it off.
+
 The systemd unit (`/etc/systemd/system/synacl-gateway.service`, `0644`) holds no secret — only the path of the home directory. Environment variables (`SYNACL_PASS`, `SYNACL_PASSWORD`) are visible to other processes of the same user through `/proc`; prefer `SYNACL_PASS_FILE` (a Docker secret) or `config.json`.
 
 `run` warns when `config.json` is readable by other users; `doctor` reports it as a problem. On Windows file modes are not checked.
@@ -40,11 +44,12 @@ Credentials must never reach a log, the terminal, a diagnostics message or the w
 2. A field whose key looks like a credential (`pass`, `secret`, `token`, `authorization`) is `***`.
 3. User-info in URLs (`mqtt://user:pw@host`) is masked, so a URL is always safe to log.
 
-The CLI wraps its own stdout and stderr in the same way for the `--pass` value and the `SYNACL_PASS`/`SYNACL_PASSWORD` environment variables, so even an unexpected error message cannot echo them; error messages are written never to quote what you typed. `status --json` prints a fixed list of fields, never the raw state. The remote diagnostics the platform can request carry device ids and protocols only — never device names or connection settings — and log lines that have already been redacted.
+The CLI wraps its own stdout and stderr in the same way for the `--pass` value and the `SYNACL_PASS`/`SYNACL_PASSWORD` environment variables, `wrap`'s key (`--key`, `SYNACL_PING_KEY` or the one read from `ping.json`) and the password `login` receives, so even an unexpected error message cannot echo them; `wrap` never prints a ping URL; error messages are written never to quote what you typed. `status --json` prints a fixed list of fields, never the raw state. The remote diagnostics the platform can request carry device ids and protocols only — never device names or connection settings — and log lines that have already been redacted.
 
 ## The network
 
-- The gateway **opens no listening port**. It connects out: to the broker, to the local brokers and Modbus devices you configure, and with an HTTPS `HEAD` to the platform API (`api.synacl.com`) at start-up and every six hours to check the clock. `doctor` additionally calls the platform's REST API with your sign-in.
+- The gateway **opens no listening port**. It connects out: to the broker, to the local brokers and Modbus devices you configure, and with an HTTPS `HEAD` to the platform API (`api.synacl.com`) at start-up and every six hours to check the clock. `doctor` additionally calls the platform's REST API with your sign-in; `login` calls its public `/platform/status` and pairing endpoints; `wrap` calls the ping address (`ping.synacl.com`, HTTPS only unless `SYNACL_PING_URL` points at this machine or the LAN).
+- **What `wrap` sends**: the command's exit code, its run time and — by default only when the exit code is not 0 — the last 256 characters of its output with colours and control characters removed (`--output always|never` changes that). Nothing else about the command, its arguments or its environment leaves the machine.
 - **TLS to the broker is verified by default** against the system's certificate store. `init --ca <file>` pins a private CA for a self-hosted broker; `--insecure-tls` turns verification off and warns loudly — anything on the path could then impersonate the broker and read the password. `mqtt://` to a host outside the local network sends the password in clear text; `init` warns.
 - **TLS to local brokers** (a bridge device on `mqtts://`) is verified too; `bridge.rejectUnauthorized: false` in `config.json` turns that off for the whole gateway.
 - **Modbus TCP has no security of its own.** Anyone on the LAN can read and write a Modbus device; the gateway does not change that. Put Modbus devices on a network segment you control.

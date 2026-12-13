@@ -5,7 +5,7 @@ This document describes how synacl-gateway is put together and the rules it foll
 ## Module map
 
 ```
-bin/synacl-gateway.js ──► src/cli/*            init · run · status · metrics · conformance · doctor · service
+bin/synacl-gateway.js ──► src/cli/*            init · login · run · status · metrics · conformance · doctor · service · wrap
                               │
                               ▼
                         src/core/gateway.js    the lifecycle state machine; wires everything below

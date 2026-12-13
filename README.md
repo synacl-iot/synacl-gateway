@@ -28,6 +28,16 @@ Apache-2.0 · Node.js 20.11 or newer (22 LTS recommended) · Linux, macOS, Windo
 
 Stop it with Ctrl-C. The gateway publishes `{"online":false}` before it disconnects, so the app shows it offline at once.
 
+### Or connect it from the terminal
+
+`login` sets the gateway up without copying a line, on a Synacl server that has terminal login turned on:
+
+```sh
+npx -y synacl-gateway@latest login && npx -y synacl-gateway@latest run
+```
+
+It prints `Open https://app.synacl.com/link and enter code XXXX-XXXX`. Open that page signed in to your account, type the code, check what it shows about the machine and approve: that creates a new software gateway in your workspace, and `login` saves its settings and checks them exactly as `init` does. The password never appears on the screen. Where terminal login is not available yet, `login` says so; use the Connection Info line above.
+
 ## Run it permanently
 
 Install it globally and let systemd keep it running across reboots and crashes (Linux):
@@ -37,6 +47,8 @@ sudo npm i -g synacl-gateway          # sudo is needed with a system-wide Node
 synacl-gateway init --broker … --tenant … --gateway … --user … --pass …   # skip if you already ran the npx line
 synacl-gateway service install        # writes /etc/systemd/system/synacl-gateway.service, enables and starts it
 ```
+
+A global install puts the CLI on the path under two names: `synacl-gateway` and the short `sgw` (`sgw status`, `sgw login`, …).
 
 `service install` prints every command before it runs it and asks for `sudo` for the ones that need it; run it as the user the gateway should run as, not as root. Then:
 
@@ -82,17 +94,30 @@ The gateway also buffers readings on disk while the connection is down and repla
 | Command | What it does |
 |---|---|
 | `init` | Save the settings from Connection Info and check them against the broker |
+| `login` | Connect this machine to your account with a code you approve in the app (then as `init`); `--name`, `--force`, `--api` |
 | `run` | Run the gateway in the foreground (what systemd, Docker and the quick-start line start) |
 | `status` | Show the process, connection, configuration sync, buffer and devices, also while stopped; `--json` |
 | `metrics` | Show the host metrics this machine would publish and where each comes from; `--watch <s>` |
 | `service` | `print`, `install`, `uninstall` or `status` the systemd unit (Linux); `--user`, `--dry-run` |
 | `doctor` | Check this machine, the broker and — after signing in — what the platform sees; exit 5 on problems |
 | `conformance` | Run the protocol conformance suite (`--offline`, 23 scenarios) or check a driver (`--driver`) |
+| `wrap` | Run a command and report its exit code and run time to a heartbeat monitor; `--key`, `--monitor`, `--output`, `-q` |
 | `help <cmd>`, `--version` | |
 
-Exit codes: `0` ok · `1` runtime error · `2` usage error · `3` the broker could not be reached or refused the credentials (`init`) · `4` conformance failure · `5` doctor found problems · `6` another instance is running for this gateway.
+Exit codes: `0` ok · `1` runtime error · `2` usage error · `3` the broker could not be reached or refused the credentials (`init`, `login`; for `login` also the platform) · `4` conformance failure · `5` doctor found problems · `6` another instance is running for this gateway. `login` exits `1` when the code is denied or expires, `130` on Ctrl-C. `wrap` always exits with its command's own code.
 
-`SYNACL_GATEWAY_HOME` moves `config.json` and all state (default `~/.synacl-gateway`). `SYNACL_BROKER`, `SYNACL_TENANT`, `SYNACL_GATEWAY`, `SYNACL_USER` and `SYNACL_PASS` (or `SYNACL_PASS_FILE`) override the file; with all five set, no file is needed. Every key of `config.json` is documented in [`examples/README.md`](examples/README.md).
+`SYNACL_GATEWAY_HOME` moves `config.json` and all state (default `~/.synacl-gateway`). `SYNACL_BROKER`, `SYNACL_TENANT`, `SYNACL_GATEWAY`, `SYNACL_USER` and `SYNACL_PASS` (or `SYNACL_PASS_FILE`) override the file; with all five set, no file is needed. Every key of `config.json` is documented in [`examples/README.md`](examples/README.md). `SYNACL_API` is the platform address for `login` (default `https://api.synacl.com`); `SYNACL_PING_KEY` and `SYNACL_PING_URL` are `wrap`'s key and ping address (default `https://ping.synacl.com`).
+
+## Report a job to a heartbeat monitor
+
+`wrap` runs any command and reports it to a Synacl heartbeat monitor: a ping when it starts, then its exit code and how long it took. It needs no gateway settings, only the monitor's ping key (the last part of its ping URL):
+
+```sh
+# crontab, after npm i -g synacl-gateway: the monitor hears about every run, failed or not
+0 3 * * * sgw wrap --key <ping-key> -- /usr/local/bin/backup.sh
+```
+
+Everything after `--` is the command, run without a shell (write `sh -c '…'` for pipes). The exit code is always the command's own, and a report that cannot be sent never changes it. When the command fails, the last 256 characters of its output go with the report, colours and control characters removed; `--output always` sends them on success too, `--output never` never. A key on the command line is visible to other users in `ps`: put it in `~/.synacl-gateway/ping.json` instead, as `{"nightly-backup": "<ping-key>"}` with mode `0600`, and write `--monitor nightly-backup` — or set `SYNACL_PING_KEY`.
 
 ## Troubleshooting
 
@@ -107,6 +132,7 @@ A driver is an npm package that default-exports `defineDriver({...})` from `syna
 - `config.json` holds the gateway's broker password. `init` creates it with mode `0600` in a `0700` directory; `run` warns when it is readable by others.
 - A Local MQTT bridge device's broker password arrives in the device configuration and is stored, verbatim, in the gateway's state directory (mode `0600`) so the devices can start before the connection is up.
 - Passwords are registered with the logger and replaced by `***` in every log line, field and diagnostics message before it is written anywhere.
+- `login` receives the broker password from the platform over HTTPS and never prints it. `wrap` never prints its ping key, and sends at most the last 256 characters of a command's output — by default only when the command failed.
 - Third-party drivers run in-process with full trust. Install only code you would run as yourself.
 - The gateway opens no listening ports. It connects out to the broker (TLS verified by default), to the local brokers and Modbus devices you configure, and to the platform API for a clock check.
 
@@ -114,7 +140,7 @@ The threat model, where every secret lives and how to report a vulnerability: [d
 
 ## Contributing
 
-Bug reports and pull requests are welcome. Development needs Node 22: `npm ci`, `npm test` (445 tests, about 30 s), `npm run conformance`. The protocol under `protocol/v1/` is vendored from [synacl.com/protocol](https://synacl.com/protocol/) and changes only through `npm run schemas:sync`. See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Bug reports and pull requests are welcome. Development needs Node 22: `npm ci`, `npm test` (496 tests, about 40 s), `npm run conformance`. The protocol under `protocol/v1/` is vendored from [synacl.com/protocol](https://synacl.com/protocol/) and changes only through `npm run schemas:sync`. See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## License
 
