@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -47,6 +47,19 @@ test('running: process, MQTT, config sync, buffer and a device table', async (t)
   assert.match(out, /Buffer\s+12 readings waiting \(2\.0 KiB\)/);
   assert.match(out, /64b7a1000000000000000003\s+modbus-tcp\s+5s\s+never\s+unreachable: modbus\/timeout/);
   assert.ok(!io.all().includes(PASSWORD));
+});
+
+test('a config.json others can change: status says its exec commands and drivers are refused', { skip: process.platform === 'win32' && 'POSIX modes' }, async (t) => {
+  const { io, status, home } = setup(t, { runtime: RUNTIME, lockPid: process.ppid });
+  assert.equal(await status([], io), EXIT.OK);
+  assert.doesNotMatch(io.out(), /Config file/, 'nothing to say about a tidy file');
+  chmodSync(join(home, 'config.json'), 0o664);
+  const loose = makeIo({ home });
+  assert.equal(await status([], loose), EXIT.OK);
+  assert.match(loose.out(), /Config file\s+others can change .*config\.json \(it is writable by its group \(mode 664\)\): its exec commands and drivers are refused — fix: chmod 600 .*config\.json, then restart the gateway/);
+  const json = makeIo({ home });
+  await status(['--json'], json);
+  assert.deepEqual(JSON.parse(json.out()).configRefused, { reason: 'it is writable by its group (mode 664)', fix: `chmod 600 ${join(home, 'config.json')}` });
 });
 
 test('stopped cleanly vs crashed vs never started', async (t) => {

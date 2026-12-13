@@ -11,9 +11,10 @@
 // path, with a fixed minimal environment (PATH, HOME, LANG; plus SystemRoot on Windows), stdin
 // closed, stdout capped at 64 KB and stderr discarded; on timeout its whole process group is
 // killed. The section is refused (`exec/config_insecure`) when config.json could be changed by
-// someone else — group- or world-writable, or owned by another user — because whoever can write
-// it chooses what this process runs. Command output and argv are never logged: log lines can
-// reach the platform through the live log tail.
+// someone else — the file group- or world-writable or owned by another user, or its directory
+// writable by others or owned by another user — because whoever can write it chooses what this
+// process runs (src/core/config-trust.js; the driver registry decides once, at start). Command
+// output and argv are never logged: log lines can reach the platform through the live log tail.
 //
 // One run per command at a time; the tags of a read (and of other devices) that name the same
 // command share it, and a command runs at most once per `minIntervalMs` (never below 5 s): reads
@@ -21,10 +22,11 @@
 // processes. A failure is a per-tag error and the value is left out — never published as 0.
 
 import { spawn as defaultSpawn } from 'node:child_process';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
 import { isAbsolute, parse as parsePath } from 'node:path';
 import { defineDriver } from './api.js';
+import { CONFIG_FILE, CONFIG_TRUST, configTrust } from '../core/config-trust.js';
 import { walkPath } from './json-path.js';
 import { normalizeValue } from './mqtt-bridge.js';
 
@@ -68,10 +70,13 @@ export const exitReason = (code) => `exec/exit_${code}`;
 
 /**
  * The path config.json was read from. `loadFileConfig` (src/cli/args.js) sets it on the config it
- * returns and the driver registry passes it on in the built-ins' options. A Symbol, so neither a
- * config.json nor a pushed configuration can ever set it.
+ * returns and the driver registry passes it on in the built-ins' options, with its verdict on the
+ * file (CONFIG_TRUST). Symbols, so neither a config.json nor a pushed configuration can set them.
  */
-export const CONFIG_FILE = Symbol.for('synacl-gateway.configFile');
+export { CONFIG_FILE, CONFIG_TRUST };
+
+/** At most this many distinct "unknown command" / "ignored path" warnings are remembered (the names come from the cloud). */
+export const WARN_ONCE_MAX = 100;
 
 /** The checked commands, handed from `fromConfig` to `create` (module-private). */
 const CHECKED = Symbol('exec: checked section');
@@ -160,47 +165,31 @@ export function checkExecSection(section) {
 }
 
 /**
- * Why `file` must not be trusted with commands, or null when it can be. POSIX only: it must be
- * writable by its owner alone, and owned by this process's user or by root. Windows: not checked.
- * @param {string|null|undefined} file
- * @param {{platform?: string, stat?: (p: string) => {mode: number, uid: number}, uid?: number}} [deps]
- * @returns {string|null}
- */
-export function configFileProblem(file, { platform = process.platform, stat = statSync, uid = process.geteuid?.() } = {}) {
-  if (!file || platform === 'win32') return null;
-  let st;
-  try {
-    st = stat(file);
-  } catch (err) {
-    return `its permissions cannot be checked (${err?.code ?? 'error'})`;
-  }
-  const mode = st.mode & 0o777;
-  const who = [];
-  if (mode & 0o020) who.push('its group');
-  if (mode & 0o002) who.push('every user');
-  if (who.length) return `it is writable by ${who.join(' and ')} (mode ${mode.toString(8).padStart(3, '0')})`;
-  if (typeof uid === 'number' && st.uid !== uid && st.uid !== 0) return `it is owned by another user (uid ${st.uid}), who could change the commands`;
-  return null;
-}
-
-/**
  * Check the section and the file it came from, and log what is wrong (once — at gateway start
  * when the registry calls it, else when the driver is created).
- * @param {Object} options  The `exec` section, with the CONFIG_FILE symbol when it came from a file.
- * @param {{log?: import('../core/types.js').Logger, platform?: string, stat?: Function, uid?: number}} deps
+ *
+ * The verdict on the file normally comes from the driver registry (CONFIG_TRUST in the options):
+ * it judged the file once, from what loadFileConfig saw when it read it, and logged a refusal in
+ * one line for exec and drivers together. A driver created on its own judges the file named by
+ * CONFIG_FILE itself, and logs the refusal here.
+ * @param {Object} options  The `exec` section, with CONFIG_FILE / CONFIG_TRUST when it came from a file.
+ * @param {{log?: import('../core/types.js').Logger, platform?: string, uid?: number}} deps
  * @returns {{commands: Map<string, ExecCommand>, refused: string|null}}
  */
-export function prepareExec(options, { log, platform, stat, uid } = {}) {
+export function prepareExec(options, { log, platform, uid } = {}) {
   const { commands, problems } = checkExecSection(options);
   for (const p of problems) log?.warn(`exec: ${p}`);
-  const file = options?.[CONFIG_FILE] ?? null;
   if (commands.size === 0) return { commands, refused: null };
-  const why = configFileProblem(file, { platform, stat, uid });
-  if (why) {
-    log?.error(`exec: refusing every command in ${file}: ${why}. Whoever can write that file chooses what this gateway runs. `
-      + `Fix: chmod 600 ${file} (owned by the gateway's user), then restart the gateway. Until then exec devices report ${EXEC_REASONS.configInsecure}.`);
-    return { commands: new Map(), refused: why };
+  let verdict = options?.[CONFIG_TRUST];
+  if (!verdict) {
+    const file = options?.[CONFIG_FILE] ?? null;
+    verdict = file ? configTrust({ [CONFIG_FILE]: file }, { home: '', platform, uid }) : { file: null, problem: null };
+    if (verdict.problem) {
+      log?.error(`exec: refusing every command in ${verdict.file}: ${verdict.problem.why}. Whoever can write that file chooses what this gateway runs. `
+        + `Fix: ${verdict.problem.fix}, then restart the gateway. Until then exec devices report ${EXEC_REASONS.configInsecure}.`);
+    }
   }
+  if (verdict.problem) return { commands: new Map(), refused: verdict.problem.why };
   log?.info(`exec: ${commands.size} command${commands.size === 1 ? '' : 's'} available: ${[...commands.keys()].join(', ')}`);
   return { commands, refused: null };
 }
@@ -372,11 +361,10 @@ function untilAborted(promise, signal) {
 
 /**
  * Build the exec driver. Everything that touches the system is injectable for tests.
- * @param {{spawn?: Function, platform?: string, env?: Object<string, string|undefined>,
- *   stat?: (p: string) => {mode: number, uid: number}, uid?: number}} [deps]
+ * @param {{spawn?: Function, platform?: string, env?: Object<string, string|undefined>, uid?: number}} [deps]
  */
-export function createExecDriver({ spawn = defaultSpawn, platform = process.platform, env = process.env, stat = statSync, uid } = {}) {
-  const fileDeps = () => ({ platform, stat, uid: uid ?? process.geteuid?.() });
+export function createExecDriver({ spawn = defaultSpawn, platform = process.platform, env = process.env, uid } = {}) {
+  const fileDeps = () => ({ platform, uid: uid ?? process.geteuid?.() });
   return defineDriver({
     apiVersion: 1,
     name: 'exec',
@@ -416,11 +404,14 @@ export function createExecDriver({ spawn = defaultSpawn, platform = process.plat
       };
       ctx.signal?.addEventListener('abort', () => { for (const stopRun of [...running]) stopRun(); }, { once: true });
 
+      // Keyed by names a pushed configuration chooses: bounded, so a stream of new names cannot
+      // grow it without end. Once full, further new names are not warned about (their tags still
+      // report the reason).
       const warned = new Set();
       const warnOnce = (key, msg) => {
-        if (warned.has(key)) return;
+        if (warned.has(key) || warned.size >= WARN_ONCE_MAX) return;
         warned.add(key);
-        ctx.log.warn(msg);
+        ctx.log.warn(warned.size === WARN_ONCE_MAX ? `${msg} (further warnings like this are not logged until the gateway restarts)` : msg);
       };
 
       // Logged on change only: a failing command says so once, and once more when it works again.

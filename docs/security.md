@@ -16,7 +16,21 @@ It cannot read or publish for other gateways or accounts (the broker refuses the
 
 `login` obtains the same credential without anyone copying it. It shows a code; a person signed in to the app types that code at `app.synacl.com/link`, sees the machine's address and rough location (as the platform saw them) and what the machine reported about itself (host name, OS, version), and approves. Approving creates a new software gateway in that person's workspace, and the platform hands its credential to the waiting `login` once, over HTTPS (`login` refuses a plain `http://` API outside the local network). The machine sends nothing but its host name (or `--name`), OS, CPU architecture and version. Approve only a code you started yourself, just now: Synacl will never ask you to approve a code.
 
+The code on the screen is the only link between the machine and the account: **anyone who sees a pending code can approve it into their own workspace**, and the machine would then report to them — see [what that account can make it do](#what-the-account-it-reports-to-can-make-it-do). So `login` prints, after the approval, the workspace and owner (a masked e-mail address) it was linked to — check that line; if it is not your account, run `login --force` (or delete `config.json`) and tell the person who approved it. `login` also does not take the platform's answers on trust for where they point: the pairing and status requests never follow a redirect; the link page must be `https://` and is flagged when it is not under the API's domain; the broker it receives must use TLS (`mqtts://` or `wss://`) unless it and the API are both local; and a broker or api outside the API's domain is not saved unless you pass `--allow-other-hosts`.
+
 The account password `doctor` asks for is a different thing: it is your Synacl sign-in, used once to read what the platform sees. It is read with echo off (or from `SYNACL_PASSWORD`), the session token stays in memory for the duration of the command, and nothing of it is written anywhere. The sign-in is recorded on the account like any other.
+
+## What the account it reports to can make it do
+
+The account a gateway is linked to — by the `init` line or by `login` — sets up its devices in the app, and the gateway does what that set-up says. Whoever controls that account can make this machine:
+
+- **read and write Modbus TCP registers and coils on any host and port this machine can reach.** A device's address and port come from the app; the gateway has no list of allowed hosts. A write moves whatever that device controls.
+- **connect to an MQTT broker this machine can reach and subscribe to topics on it** (a Local MQTT bridge device: the broker address, username, password and topic filters come from the app), and receive what arrives there. The bridge never publishes to that broker.
+- **run the commands defined in this machine's `config.json` (`exec`), by name, and receive what they print.** It cannot define a command or change one.
+- **read the state of any container on the Docker engine `config.json` names**, when `docker` is switched on there: running, health, restarts, exit code, CPU and memory — never a container's environment, labels or mounts.
+- read this machine's own metrics (CPU, memory, disk, network rates, uptime); restart the gateway, reset its device configuration, switch simulation mode on, request a diagnostics snapshot or a five-minute tail of its log (redacted, as below); and use whatever protocol a driver listed in `drivers` adds.
+
+Whether a device answers is reported too, so a linked gateway also shows that account which hosts and ports its networks reach. Link a gateway only to an account you trust with all of this, and after `login` check the account line it prints (`Linked to:` with the workspace and owner); if it is not yours, run `login --force` and tell the person who approved it. What the platform can send and how each command is handled is in [Commands from the platform](#commands-from-the-platform).
 
 ## Where secrets live
 
@@ -24,13 +38,13 @@ All under `$SYNACL_GATEWAY_HOME` (`~/.synacl-gateway`, mode `0700`; `/data` in t
 
 | File | Contains | Mode |
 |---|---|---|
-| `config.json` | the broker password, `tls.caFile` if set, and the commands `exec` may run | `0600`, written atomically (temp file + rename) so it is never half-written or briefly world-readable; `exec` refuses its commands if others can write it |
+| `config.json` | the broker password, `tls.caFile` if set, the commands `exec` may run and the drivers to load | `0600`, written atomically (temp file + rename) so it is never half-written or briefly world-readable; its `exec` commands and `drivers` are refused if others can change it |
 | `state/<gateway>-<hash>/config.raw` | the device configuration exactly as the platform sent it — including each **Local MQTT bridge** device's broker username and password, and anything else a device's connection settings hold | `0600`, directory `0700` |
 | `state/<gateway>-<hash>/backfill/*.jsonl` | buffered readings (device id, timestamp, values) | `0600` |
 | `state/<gateway>-<hash>/runtime.json`, `overrides.json`, `seq.json`, `run.lock` | operational state; no credentials | `0600` |
 | `driver-data/<driver>/` | whatever a driver stores | `0700` |
 
-`wrap` adds one more: `ping.json` holds heartbeat monitors' ping keys, `{"<name>": "<key>"}`. Keep it `0600` (`wrap` warns when other users can read it). A ping key can only report check-ins for its monitor — it cannot read anything or reach the account — but whoever has it can report a job as run, or as failed. On the command line (`--key`) it is visible to other users of the machine in `ps`; `ping.json` or `SYNACL_PING_KEY` keep it off.
+`wrap` adds one more: `ping.json` holds heartbeat monitors' ping keys, `{"<name>": "<key>"}`. It must be `0600`: `wrap` does not use a `ping.json` that other users can read or change (the job still runs, unreported, and one line says to `chmod 600` it). A ping key can only report check-ins for its monitor — it cannot read anything or reach the account — but whoever has it can report a job as run, or as failed. On the command line (`--key`) the key is visible to other users of the machine in the process list (`ps`): prefer `--monitor <name>` (the key stays in `ping.json`) or `SYNACL_PING_KEY`. The job `wrap` runs gets `wrap`'s environment minus `SYNACL_PING_KEY`, `SYNACL_PASS` and `SYNACL_PASSWORD` (`SYNACL_PASS_FILE`, only a path, stays).
 
 The systemd unit (`/etc/systemd/system/synacl-gateway.service`, `0644`) holds no secret — only the path of the home directory. Environment variables (`SYNACL_PASS`, `SYNACL_PASSWORD`) are visible to other processes of the same user through `/proc`; prefer `SYNACL_PASS_FILE` (a Docker secret) or `config.json`.
 
@@ -49,7 +63,7 @@ The CLI wraps its own stdout and stderr in the same way for the `--pass` value a
 ## The network
 
 - The gateway **opens no listening port**. It connects out: to the broker, to the local brokers and Modbus devices you configure, to the Docker engine when `config.json` switches the `docker` driver on and a Docker device is configured, and with an HTTPS `HEAD` to the platform API (`api.synacl.com`) at start-up and every six hours to check the clock. `doctor` additionally calls the platform's REST API with your sign-in; `login` calls its public `/platform/status` and pairing endpoints; `wrap` calls the ping address (`ping.synacl.com`, HTTPS only unless `SYNACL_PING_URL` points at this machine or the LAN).
-- **What `wrap` sends**: the command's exit code, its run time and — by default only when the exit code is not 0 — the last 256 characters of its output with colours and control characters removed (`--output always|never` changes that). Nothing else about the command, its arguments or its environment leaves the machine.
+- **What `wrap` sends**: the command's exit code, its run time and — by default only when the exit code is not 0 — the last 256 characters of its output with colours and control characters removed. `--output never` sends no output at all; `--output always` sends it on success too. Nothing else about the command, its arguments or its environment leaves the machine.
 - **TLS to the broker is verified by default** against the system's certificate store. `init --ca <file>` pins a private CA for a self-hosted broker; `--insecure-tls` turns verification off and warns loudly — anything on the path could then impersonate the broker and read the password. `mqtt://` to a host outside the local network sends the password in clear text; `init` warns.
 - **TLS to local brokers** (a bridge device on `mqtts://`) is verified too; `bridge.rejectUnauthorized: false` in `config.json` turns that off for the whole gateway.
 - **Modbus TCP has no security of its own.** Anyone on the LAN can read and write a Modbus device; the gateway does not change that. Put Modbus devices on a network segment you control.
@@ -63,7 +77,7 @@ The platform can command this gateway through its credential: read a tag now, pa
 
 The `exec` driver runs **only commands defined in this machine's `config.json`**. The platform — and anyone holding the gateway's credential — can pick one of those commands by name and receive what it prints; nothing more. It is not a remote shell: nothing in a device configuration or a command from the platform reaches a command's program, arguments, environment, working directory or input, and no command can be added from the app.
 
-That moves the trust to the file: **whoever can write `config.json` decides what runs as the gateway's user.** The gateway therefore refuses the whole `exec` section — every exec tag reports `exec/config_insecure`, and the start-up log says why — when `config.json` is writable by its group or by every user, or is owned by a user other than the gateway's own (or root). `init` writes it with mode `0600`. After fixing the mode, restart the gateway: a reload re-reads only changed settings, and `chmod` changes none. On Windows the file's permissions are not checked; keep the gateway's home directory private to its user there.
+That moves the trust to the file: **whoever can write `config.json` decides what runs as the gateway's user.** The gateway therefore refuses the whole `exec` section — every exec tag reports `exec/config_insecure` — and every driver in `drivers` when `config.json` is writable by its group or by every user, or is owned by a user other than the gateway's own (or root), or when the directory holding it (and, for a symlink, the directory holding its target) is writable by its group or every user without the sticky bit, or owned by another user (not root). One line in the start-up log says why and how to fix it; `status` and `doctor` show it too. The check is made once, on the file as it was read — the descriptor the bytes came from — so a file swapped in afterwards changes nothing; directories above the one holding the file are not checked. `init` writes it with mode `0600`. After fixing the mode, restart the gateway: a reload re-reads only changed settings, and `chmod` changes none. On Windows the file's permissions are not checked; keep the gateway's home directory private to its user there. A configuration from environment variables alone (`SYNACL_BROKER` … with no file) has no commands and no drivers: they can only come from a file.
 
 How a command runs: without a shell, from an absolute path; with only `PATH`, `HOME` and `LANG` in its environment (so the gateway password in `SYNACL_PASS` never reaches it); with standard input closed; with its output cut off at 64 KB and its error output discarded; at most once every 5 s however often the platform asks; and killed, together with everything it started, when it runs out of time. Its arguments and output are never written to the log, because log lines can be streamed to the platform (the live log tail). What a command prints on standard output is published — at most 256 characters as text — so do not point a command at a secret.
 
@@ -86,7 +100,9 @@ On a host, socket access usually means adding the gateway's user to the `docker`
 
 ## Drivers are code
 
-A third-party driver from `config.json` is loaded in-process, as your user, with everything the gateway process can do — the network, the filesystem, `config.json`. The gateway wraps a driver to keep the wire contract honest (it drops unusable values, caps reasons, tracks handles), not to contain it. Install only drivers you would run as yourself, pin their versions, and read the source of anything small.
+A third-party driver from `config.json` is loaded in-process, as your user, with everything the gateway process can do — the network, the filesystem, `config.json`. Its code runs the moment it is imported. The gateway wraps a driver to keep the wire contract honest (it drops unusable values, caps reasons, tracks handles), not to contain it. Install only drivers you would run as yourself, pin their versions, and read the source of anything small.
+
+Two guards sit in front of that: no driver is loaded from a `config.json` that someone other than the gateway's user could change (see Commands above), and a driver does not take over a protocol a built-in driver serves — `modbus-tcp`, `exec`, `docker`, … — unless `config.json` lists that protocol in `driverOverrides`.
 
 ## Under systemd
 

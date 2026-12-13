@@ -103,7 +103,7 @@ function brokerHost(url) {
 }
 
 /** Config keys whose change needs a fresh connection / fresh modules, not just a re-request. */
-const MATERIAL_KEYS = ['broker', 'tenant', 'gateway', 'username', 'password', 'tls', 'drivers', 'driverDir',
+const MATERIAL_KEYS = ['broker', 'tenant', 'gateway', 'username', 'password', 'tls', 'drivers', 'driverDir', 'driverOverrides',
   'configCap', 'minIntervalMs', 'backfill', 'host', 'bridge', 'exec', 'docker'];
 
 function materiallyDifferent(a, b) {

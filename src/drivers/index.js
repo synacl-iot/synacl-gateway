@@ -1,9 +1,16 @@
 // The driver registry: which driver serves which protocol for a running gateway.
 //
 // Built-ins register first, then the packages listed in config.json `drivers`, then any
-// `extra` definitions handed in programmatically (tests, `conformance --driver`). A later
-// driver for a protocol replaces an earlier one, with a warning. Third-party drivers are
-// loaded in-process with full trust — they are code the operator chose to install.
+// `extra` definitions handed in programmatically (tests, `conformance --driver`). Third-party
+// drivers are loaded in-process with full trust — they are code the operator chose to install —
+// so two rules guard the choosing:
+//   - config.json is judged ONCE, here (src/core/config-trust.js). When someone other than the
+//     gateway's user could change it, neither its `drivers` nor its `exec` commands are used:
+//     one error line says so, and loadErrors() / `status` / `doctor` report it.
+//   - A package from `drivers` does not take a protocol a built-in serves unless config.json
+//     lists that protocol in `driverOverrides`; without it the built-in keeps the protocol and the
+//     package serves only its others. Between packages (and for `extra`), a later driver for a
+//     protocol replaces an earlier one, with a warning.
 //
 // Every instance handed out is wrapped so the core can rely on the contract even when a
 // third-party driver is sloppy: handles are tracked (closeAll works), read results are
@@ -21,7 +28,8 @@ import { validateDriverDefinition } from './api.js';
 import { hostDriver } from './host.js';
 import { mqttBridgeDriver } from './mqtt-bridge.js';
 import { modbusTcpDriver } from './modbus-tcp.js';
-import { execDriver, CONFIG_FILE } from './exec.js';
+import { execDriver } from './exec.js';
+import { CONFIG_FILE, CONFIG_TRUST, configTrust } from '../core/config-trust.js';
 import { dockerDriver } from './docker.js';
 
 export { defineDriver, DriverError, apiVersion, validateDriverDefinition } from './api.js';
@@ -297,12 +305,18 @@ function guardInstance(name, inst, log) {
  *   builtins?: readonly DriverDefinition[], extra?: readonly DriverDefinition[]}} opts
  * @returns {Promise<DriverRegistry & {
  *   drivers: () => Array<{name: string, protocols: string[], source: string}>,
- *   loadErrors: () => Array<{spec: string, error: string}>}>}
+ *   loadErrors: () => Array<{spec: string, error: string}>,
+ *   configRefused: () => ({file: string|null, reason: string, fix: string} | null)}>}
  */
 export async function createDriverRegistry({ config = {}, home, log, clock, signal, builtins = BUILTIN_DRIVERS, extra = [] }) {
   const gatewayHome = home ?? join(homedir(), '.synacl-gateway');
   const driverDir = config.driverDir || join(gatewayHome, 'drivers');
   const baseLog = log;
+
+  // The one verdict on config.json for this registry: what loadFileConfig saw when it read the
+  // file (never a second look at the path), else — for a config built in code — the file it
+  // names or the default one, checked now.
+  const trust = configTrust(config, { home: gatewayHome });
 
   /** @type {Array<{def: DriverDefinition, source: string, instance: any, failed: boolean,
    *   advertise?: boolean, capabilities?: Object, options?: Object}>} */
@@ -311,7 +325,10 @@ export async function createDriverRegistry({ config = {}, home, log, clock, sign
   const byProtocol = new Map();
   const errors = [];
 
-  const register = (def, source) => {
+  // Protocols config.json lets a package from `drivers` take from a built-in.
+  const overridable = new Set(Array.isArray(config.driverOverrides) ? config.driverOverrides.filter((p) => typeof p === 'string') : []);
+
+  const register = (def, source, { fromConfig = false } = {}) => {
     const problems = validateDriverDefinition(def);
     if (problems.length) {
       const name = def && typeof def.name === 'string' ? `"${def.name}"` : `from ${source}`;
@@ -321,23 +338,43 @@ export async function createDriverRegistry({ config = {}, home, log, clock, sign
       return;
     }
     const entry = { def, source, instance: null, failed: false };
-    entries.push(entry);
+    let serves = 0;
     for (const p of def.protocols) {
       const prev = byProtocol.get(p);
+      if (fromConfig && prev?.source === 'builtin' && !overridable.has(p)) {
+        const msg = `driver "${def.name}" (${source}) not used for protocol "${p}": the built-in driver "${prev.def.name}" serves it. `
+          + `To let the package take it over, add "${p}" to "driverOverrides" in config.json`;
+        baseLog.error(msg);
+        errors.push({ spec: source, error: msg });
+        continue;
+      }
       if (prev && prev.def !== def) {
         baseLog.warn(`driver "${def.name}" (${source}) replaces "${prev.def.name}" (${prev.source}) for protocol "${p}"`);
       }
       byProtocol.set(p, entry);
+      serves++;
     }
+    if (serves) entries.push(entry);
   };
 
   for (const def of builtins) register(def, 'builtin');
-  if (Array.isArray(config.drivers) && config.drivers.length) {
+
+  const configDrivers = Array.isArray(config.drivers) ? config.drivers : [];
+  const execCommands = config.exec?.commands && typeof config.exec.commands === 'object' ? Object.keys(config.exec.commands).length : 0;
+  if (trust.problem && (configDrivers.length || execCommands)) {
+    const what = [execCommands ? 'its exec commands' : null, configDrivers.length ? `its drivers (${configDrivers.length})` : null].filter(Boolean).join(' and ');
+    const msg = `${trust.file}: refusing ${what}: ${trust.problem.why}. Whoever can change that file chooses what this gateway runs. `
+      + `Fix: ${trust.problem.fix}, then restart the gateway.${execCommands ? ' Until then exec devices report exec/config_insecure.' : ''}`;
+    baseLog.error(msg);
+    if (configDrivers.length) errors.push({ spec: 'drivers', error: msg });
+  }
+  const loadable = trust.problem ? [] : configDrivers;
+  if (loadable.length) {
     const r = linkPackageIntoDriverDir(driverDir);
     if (r.action === 'linked') baseLog.debug(`linked ${r.link} to this synacl-gateway so drivers there can import synacl-gateway/driver`);
     else if (r.action === 'failed') baseLog.debug(`could not link ${r.link} to this synacl-gateway: ${r.error}`);
   }
-  for (const spec of Array.isArray(config.drivers) ? config.drivers : []) {
+  for (const spec of loadable) {
     if (typeof spec !== 'string' || spec.trim() === '') {
       errors.push({ spec: String(spec), error: 'driver entries must be package names or paths' });
       baseLog.error(`config.json drivers: ignoring ${JSON.stringify(spec)} (expected a package name or a path)`);
@@ -345,7 +382,7 @@ export async function createDriverRegistry({ config = {}, home, log, clock, sign
     }
     try {
       const { def } = await loadDriverPackage(spec, { driverDir, home: gatewayHome });
-      register(def, spec);
+      register(def, spec, { fromConfig: true });
     } catch (err) {
       const msg = `driver "${spec}" not loaded: ${err?.message ?? err}`;
       baseLog.error(msg);
@@ -357,17 +394,14 @@ export async function createDriverRegistry({ config = {}, home, log, clock, sign
   const serving = () => entries.filter((e) => [...byProtocol.values()].includes(e));
   const scopedLog = (def) => (typeof baseLog.child === 'function' ? baseLog.child(categoryFor(def)) : baseLog);
 
-  // The path config.json was read from — set by loadFileConfig as a Symbol, which no file can
-  // set — else the default location when a file is there. Built-ins get it with their options:
-  // exec refuses commands from a file that someone else could write.
-  const defaultConfigFile = join(gatewayHome, 'config.json');
-  const configFile = config[CONFIG_FILE] ?? (existsSync(defaultConfigFile) ? defaultConfigFile : null);
+  // Built-ins get the file and the verdict on it with their options (Symbols, which no file can
+  // set): exec refuses commands from a file that someone else could change.
   const optionsFor = (entry) => {
     const { def } = entry;
     const optionsKey = entry.source === 'builtin' ? BUILTIN_OPTIONS[def.name] : undefined;
     const section = (optionsKey ? config[optionsKey] : config.driverOptions?.[def.name]) ?? {};
     if (entry.source !== 'builtin') return section;
-    return { ...(typeof section === 'object' && !Array.isArray(section) ? section : {}), [CONFIG_FILE]: configFile };
+    return { ...(typeof section === 'object' && !Array.isArray(section) ? section : {}), [CONFIG_FILE]: trust.file, [CONFIG_TRUST]: trust };
   };
 
   // A built-in whose place in the capability report depends on its config.json section has
@@ -447,6 +481,8 @@ export async function createDriverRegistry({ config = {}, home, log, clock, sign
     },
     drivers: () => serving().map((e) => ({ name: e.def.name, protocols: e.def.protocols.filter((p) => byProtocol.get(p) === e), source: e.source })),
     loadErrors: () => errors.map((e) => ({ ...e })),
+    /** Why config.json's exec commands and drivers are refused, or null (see src/core/config-trust.js). */
+    configRefused: () => (trust.problem ? { file: trust.file, reason: trust.problem.why, fix: trust.problem.fix } : null),
   };
 }
 

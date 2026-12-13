@@ -98,6 +98,8 @@
  * @property {{caFile: string|null, rejectUnauthorized: boolean}} tls
  * @property {string[]} drivers  Extra driver packages (npm names or absolute paths).
  * @property {string|null} driverDir  Where extra drivers are installed (default `$HOME/.synacl-gateway/drivers`).
+ * @property {string[]} [driverOverrides]  Protocols a package from `drivers` may take over from a built-in
+ *   driver (e.g. ["modbus-tcp"]). Without it a package never serves a built-in's protocol.
  * @property {Object<string, Object>} [driverOptions]  Per third-party driver options, keyed by driver
  *   name (`ctx.options` for that driver). Built-ins read `host` / `bridge` / `exec` / `docker` below instead.
  * @property {number|null} configCap  Opt-in chunked config pull (bytes per MQTT message). null = off.
@@ -107,7 +109,7 @@
  * @property {{rejectUnauthorized: boolean}} bridge  TLS verification for local brokers.
  * @property {{commands: Object<string, {argv: string[], timeoutMs?: number, parse?: 'number'|'json'|'exit'|'text',
  *   minIntervalMs?: number}>}} exec  The commands the `exec` driver may run (local only: the platform can
- *   only name them). Refused when this file is writable by others (src/drivers/exec.js).
+ *   only name them). Refused, like `drivers`, when someone else could change this file (src/core/config-trust.js).
  * @property {{socketPath?: string, host?: string}} docker  Where the `docker` driver reaches the Docker
  *   Engine API (local only). Neither set (init writes `{}`): the driver is off — not in the capability
  *   report, Docker devices read `docker/no_socket`. There is no implicit default socket.
@@ -191,8 +193,9 @@
 
 /**
  * The set of drivers a running gateway can use (src/drivers/index.js). Built-ins register
- * first; packages listed in `config.drivers` load after them (a later driver for the same
- * protocol wins, with a warning).
+ * first; packages listed in `config.drivers` load after them — none when someone else could
+ * change config.json — and take a built-in's protocol only when `config.driverOverrides` lists
+ * it (between packages, a later driver for the same protocol wins, with a warning).
  * @typedef {Object} DriverRegistry
  * @property {() => string[]} protocols  Every protocol some driver serves — this becomes the
  *   capability report's `protocols` list.

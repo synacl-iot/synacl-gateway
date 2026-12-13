@@ -52,6 +52,8 @@ const LIST = [
   { Id: 'e', Names: ['/paused'], State: 'paused', Status: 'Up 2 hours (Paused)' },
   { Id: 'f', Names: ['/booting'], State: 'running', Status: 'Up 1 second (health: starting)' },
   { Id: 'g', Names: ['/newer-engine'], State: 'running', Status: 'Up 3 hours', Health: { Status: 'unhealthy' } },
+  // The engine keeps an exited container's last health: it is stopped, not unhealthy.
+  { Id: 'h', Names: ['/long-dead'], State: 'exited', Status: 'Exited (1) 3 months ago', Health: { Status: 'unhealthy' } },
 ];
 
 let dir;
@@ -224,11 +226,12 @@ test('mismatched and unknown metrics are per-tag errors', async () => {
 
 // ─── the engine summary ──────────────────────────────────────────────────────────────────
 
-test('engine summary: running, stopped (neither running nor paused), unhealthy', async () => {
+test('engine summary: running, stopped (neither running nor paused), unhealthy (running ones only)', async () => {
   const { drv, log } = setup();
   const n = engine.requests.length;
   const { res } = await read(drv, { container: '' }, tags('containers.running', 'containers.stopped', 'containers.unhealthy'));
-  assert.deepEqual(res, { values: { containers_running: 4, containers_stopped: 2, containers_unhealthy: 2 }, reachable: true });
+  assert.deepEqual(res, { values: { containers_running: 4, containers_stopped: 3, containers_unhealthy: 2 }, reachable: true },
+    'an exited container whose last health was unhealthy counts as stopped only, as `docker ps --filter health=unhealthy` does');
   assert.deepEqual(engine.requests.slice(n), ['GET /containers/json?all=1']);
   assert.ok(!JSON.stringify(log.lines).includes(SECRET));
   assert.deepEqual((await read(drv, undefined, tags('containers.running'))).res.values, { containers_running: 4 }, 'no conn.container at all');

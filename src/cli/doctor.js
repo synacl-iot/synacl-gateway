@@ -14,7 +14,8 @@
 
 import { randomBytes } from 'node:crypto';
 import { statSync } from 'node:fs';
-import { EXIT, loadFileConfig, parseCommandArgs, UsageError } from './args.js';
+import { CONFIG_STAT, EXIT, loadFileConfig, parseCommandArgs, UsageError } from './args.js';
+import { configTrustProblem } from '../core/config-trust.js';
 import { promptHidden, promptLine } from './prompt.js';
 import { createCloudApi } from '../cloud/api.js';
 
@@ -144,6 +145,10 @@ export function createDoctorCommand(deps = {}) {
         const mode = d.stat(loaded.path).mode & 0o777;
         if (mode & 0o077) bad('config-mode', `${loaded.path} is readable by other users (mode ${mode.toString(8).padStart(4, '0')}) and holds the broker password`, `chmod 600 ${loaded.path}`);
         else ok('config-mode', `config.json is private (mode ${mode.toString(8).padStart(4, '0')})`);
+        // Whether its exec commands and drivers are used: judged from what was seen when the
+        // file was read, as the gateway does at start (src/core/config-trust.js).
+        const refused = config[CONFIG_STAT] ? configTrustProblem(config[CONFIG_STAT], loaded.path, { platform: d.platform }) : null;
+        if (refused) bad('config-trust', `others can change ${loaded.path} (${refused.why}): the gateway refuses its exec commands and drivers`, `${refused.fix}, then restart the gateway.`);
       }
 
       const apiBase = args.api || config.api || null;

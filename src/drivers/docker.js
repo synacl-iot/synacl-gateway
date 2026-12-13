@@ -469,6 +469,9 @@ export function createDockerDriver({ request = http.request, platform = process.
           const state = typeof c?.State === 'string' ? c.State : '';
           if (state === 'running') running++;
           else if (state !== 'paused') stopped++; // as `docker info` counts: neither running nor paused
+          // Running containers only: the engine keeps the last health of a container that exited
+          // (months ago, maybe), and `docker ps --filter health=unhealthy` does not count those.
+          if (state !== 'running') continue;
           const health = typeof c?.Health?.Status === 'string' ? c.Health.Status : undefined;
           if (health === 'unhealthy' || (health === undefined && typeof c?.Status === 'string' && /\(unhealthy\)/.test(c.Status))) unhealthy++;
         }

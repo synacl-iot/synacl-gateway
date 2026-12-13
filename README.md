@@ -36,7 +36,7 @@ Stop it with Ctrl-C. The gateway publishes `{"online":false}` before it disconne
 npx -y synacl-gateway@latest login && npx -y synacl-gateway@latest run
 ```
 
-It prints `Open https://app.synacl.com/link and enter code XXXX-XXXX`. Open that page signed in to your account, type the code, check what it shows about the machine and approve: that creates a new software gateway in your workspace, and `login` saves its settings and checks them exactly as `init` does. The password never appears on the screen. Where terminal login is not available yet, `login` says so; use the Connection Info line above.
+It prints `Open https://app.synacl.com/link and enter code XXXX-XXXX`. Open that page signed in to your account, type the code, check what it shows about the machine and approve: that creates a new software gateway in your workspace, and `login` saves its settings and checks them exactly as `init` does. It prints the workspace and owner the machine was linked to: if that is not your account, run `login --force` and tell the person who approved it. The password never appears on the screen. Where terminal login is not available yet, `login` says so; use the Connection Info line above.
 
 ## Run it permanently
 
@@ -96,7 +96,7 @@ The gateway also buffers readings on disk while the connection is down and repla
 | Command | What it does |
 |---|---|
 | `init` | Save the settings from Connection Info and check them against the broker |
-| `login` | Connect this machine to your account with a code you approve in the app (then as `init`); `--name`, `--force`, `--api` |
+| `login` | Connect this machine to your account with a code you approve in the app (then as `init`); `--name`, `--force`, `--api`, `--allow-other-hosts` |
 | `run` | Run the gateway in the foreground (what systemd, Docker and the quick-start line start) |
 | `status` | Show the process, connection, configuration sync, buffer and devices, also while stopped; `--json` |
 | `metrics` | Show the host metrics this machine would publish and where each comes from; `--watch <s>` |
@@ -119,7 +119,7 @@ Exit codes: `0` ok · `1` runtime error · `2` usage error · `3` the broker cou
 0 3 * * * sgw wrap --key <ping-key> -- /usr/local/bin/backup.sh
 ```
 
-Everything after `--` is the command, run without a shell (write `sh -c '…'` for pipes). The exit code is always the command's own, and a report that cannot be sent never changes it. When the command fails, the last 256 characters of its output go with the report, colours and control characters removed; `--output always` sends them on success too, `--output never` never. A key on the command line is visible to other users in `ps`: put it in `~/.synacl-gateway/ping.json` instead, as `{"nightly-backup": "<ping-key>"}` with mode `0600`, and write `--monitor nightly-backup` — or set `SYNACL_PING_KEY`, which is used when neither `--key` nor `--monitor` is given.
+Everything after `--` is the command, run without a shell (write `sh -c '…'` for pipes). The exit code is always the command's own, and a report that cannot be sent never changes it. When the command fails, the last 256 characters of its output go with the report, colours and control characters removed; `--output always` sends them on success too, `--output never` never. A key on the command line is visible to other users in `ps`: put it in `~/.synacl-gateway/ping.json` instead, as `{"nightly-backup": "<ping-key>"}` with mode `0600` (a `ping.json` other users can read is not used), and write `--monitor nightly-backup` — or set `SYNACL_PING_KEY`, which is used when neither `--key` nor `--monitor` is given.
 
 ## Troubleshooting
 

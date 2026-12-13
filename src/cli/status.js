@@ -6,7 +6,8 @@
 
 /** @typedef {import('../core/types.js').CliIO} CliIO */
 
-import { EXIT, UsageError, loadFileConfig, parseCommandArgs } from './args.js';
+import { CONFIG_STAT, EXIT, UsageError, loadFileConfig, parseCommandArgs } from './args.js';
+import { configTrustProblem } from '../core/config-trust.js';
 import { createOutput, formatAgo, formatBytes, formatDuration, table } from './output.js';
 
 const OPTIONS = { json: { type: 'boolean' }, config: { type: 'string' } };
@@ -45,6 +46,8 @@ export function createStatusCommand(deps = {}) {
       return EXIT.USAGE;
     }
     const { config } = loaded;
+    // Judged from what was seen when the file was read, like the gateway does at start.
+    const refused = loaded.fromFile ? configTrustProblem(config[CONFIG_STAT], loaded.path) : null;
     const openState = deps.openState ?? (await import('../core/state.js')).openState;
     const now = (deps.now ?? Date.now)();
     const state = openState({ home: io.home, tenant: config.tenant, gateway: config.gateway });
@@ -70,6 +73,8 @@ export function createStatusCommand(deps = {}) {
       broker: config.broker,
       home: io.home,
       configPath: loaded.fromFile ? loaded.path : null,
+      // Why config.json's exec commands and drivers are refused (someone else could change it), or null.
+      configRefused: refused ? { reason: refused.why, fix: refused.fix } : null,
       stateDir: state.dir,
       // Whitelisted fields only: runtime.json never carries credentials, but a future field might.
       runtime: runtime && pick(runtime, ['pid', 'version', 'state', 'startedAt', 'updatedAt', 'connected', 'connectedSince',
@@ -78,6 +83,7 @@ export function createStatusCommand(deps = {}) {
     if (out.json) { out.data(report); return EXIT.OK; }
 
     const rows = [['Gateway', `${config.gateway} (account ${config.tenant}) on ${config.broker}`]];
+    if (refused) rows.push(['Config file', `others can change ${loaded.path} (${refused.why}): its exec commands and drivers are refused — fix: ${refused.fix}, then restart the gateway`]);
     const rt = report.runtime;
     const stale = staleLock ? ` (${staleLockText(staleLock)})` : '';
     if (running && (runtimeCurrent || !rt)) {

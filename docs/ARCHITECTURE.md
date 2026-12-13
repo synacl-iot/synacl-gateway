@@ -17,7 +17,7 @@ transport.js   config-sync.js   scheduler.js   presence.js    commands.js    deb
             config-model.js     drivers (src/drivers/*) ──► publisher.js ──► transport / backfill.js
             (normalise +                                   (validate +       (disk ring,
              defaults)          thresholds.js ◄────────────  route)           paced replay)
-state.js (config bytes, overrides, seq, runtime, lock) · clock.js · log.js (redaction) · schemas.js · topics.js · fnv.js · capabilities.js
+state.js (config bytes, overrides, seq, runtime, lock) · clock.js · log.js (redaction) · schemas.js · topics.js · fnv.js · capabilities.js · config-trust.js (may config.json define commands and drivers?)
 ```
 
 Every module is a factory that receives its collaborators as arguments. Nothing reaches for a singleton, so the conformance suite can run the real core against an in-memory broker, a scripted platform and a virtual clock.
