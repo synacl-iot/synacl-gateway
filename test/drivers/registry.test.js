@@ -190,6 +190,54 @@ test('the guard keeps a sloppy driver inside the contract', async () => {
   assert.equal(closes.length, 2);
 });
 
+test('the guard keeps readings inside the data schema: strings ≤1024, tag names ≤128, ≤256 values', async () => {
+  let reply;
+  const wide = defineDriver({
+    apiVersion: 1,
+    name: 'wide',
+    protocols: ['wide'],
+    create() {
+      return { async open(d) { return d.id; }, async read() { return reply; }, async close() {} };
+    },
+  });
+  const { r, log } = await registry({}, [wide]);
+  const inst = r.forProtocol('wide');
+  const named = (names) => names.map((name) => ({ name }));
+  const h1 = await inst.open(makeDevice({ protocol: 'wide', tags: [{ name: 'a' }] }));
+  const h2 = await inst.open(makeDevice({ protocol: 'wide', tags: [{ name: 'a' }] }));
+
+  // Strings: cut to 1024 characters, never through a surrogate pair; exactly 1024 stays whole.
+  const emoji = `${'a'.repeat(1023)}😀tail`;
+  reply = { values: { long: 'x'.repeat(5000), exact: 'y'.repeat(1024), emoji, n: 1 }, reachable: true };
+  const s = await inst.read(h1, named(['long', 'exact', 'emoji', 'n']), { reason: 'interval' });
+  assert.equal(s.values.long, 'x'.repeat(1024));
+  assert.equal(s.values.exact.length, 1024);
+  assert.equal(s.values.emoji, 'a'.repeat(1023), 'half a surrogate pair is dropped, not published');
+  assert.equal(s.values.n, 1);
+
+  // Tag names: 128 is fine, 129 is left out with a per-tag error (the rest of the reading goes out).
+  const ok = 't'.repeat(128);
+  const tooLong = 'u'.repeat(129);
+  reply = { values: { [ok]: 1, [tooLong]: 2, short: 3 }, errors: { short: 'driver note' }, reachable: true };
+  const t = await inst.read(h1, named([ok, tooLong, 'short']), { reason: 'interval' });
+  assert.deepEqual(t.values, { [ok]: 1, short: 3 });
+  assert.match(t.errors[tooLong], /tag name longer than 128 characters/);
+  assert.equal(t.errors.short, 'driver note');
+
+  // Count: the first 256 values are kept; logged once per device.
+  const many = Array.from({ length: 300 }, (_, i) => `v${i}`);
+  reply = { values: Object.fromEntries(many.map((k, i) => [k, i])), reachable: true };
+  const m1 = await inst.read(h1, named(many), { reason: 'interval' });
+  assert.deepEqual(Object.keys(m1.values), many.slice(0, 256));
+  await inst.read(h1, named(many), { reason: 'interval' });
+  await inst.read(h2, named(many), { reason: 'interval' });
+  const warns = log.lines.filter((l) => l.level === 'warn' && /returned 300 values in one reading.*at most 256/.test(l.msg));
+  assert.equal(warns.length, 2, 'once per device');
+  assert.ok(warns[0].msg.includes(h1.deviceId) && warns[1].msg.includes(h2.deviceId));
+  reply = { values: Object.fromEntries(many.slice(0, 256).map((k) => [k, 1])), reachable: true };
+  assert.equal(Object.keys((await inst.read(h1, named(many), { reason: 'interval' })).values).length, 256, 'exactly 256 passes untouched');
+});
+
 test('closeAll releases the built-ins\' pooled connections', async () => {
   const broker = await startBroker();
   try {

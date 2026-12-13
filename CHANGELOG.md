@@ -15,6 +15,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - The capability report lists `docker`, and `exec` only when `config.json` defines a usable command; the command names are reported as `sensorModels.exec`.
 - `SIGHUP` restarts the gateway in-process when the `exec` or `docker` section changed.
 
+### Fixed
+
+- A third-party driver can no longer produce a reading the platform rejects whole: the driver guard cuts string values to 1024 characters (never through a surrogate pair), leaves out a value whose tag name is longer than 128 characters (with a per-tag error), and publishes only the first 256 values of a reading (logged once per device). Before, such a reading was refused live, and offline it made the backfill drain skip a whole batch.
+
 ## [0.1.1] - 2026-10-05
 
 ### Fixed

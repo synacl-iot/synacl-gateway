@@ -7,8 +7,10 @@
 //
 // Every instance handed out is wrapped so the core can rely on the contract even when a
 // third-party driver is sloppy: handles are tracked (closeAll works), read results are
-// reduced to finite numbers/booleans/strings for the requested tags only, reasons are capped
-// at 128 characters, and a throwing read/status/write becomes a failed result.
+// reduced to finite numbers/booleans/strings for the requested tags only and kept inside the
+// platform's data schema (≤256 values, tag names ≤128 characters, strings ≤1024 — a message
+// that breaks one is rejected whole, live and in backfill), reasons are capped at 128
+// characters, and a throwing read/status/write becomes a failed result.
 
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -43,7 +45,15 @@ export const BUILTIN_DRIVERS = Object.freeze([hostDriver, mqttBridgeDriver, modb
 const BUILTIN_OPTIONS = { host: 'host', 'mqtt-bridge': 'bridge', exec: 'exec', docker: 'docker' };
 
 const REASON_MAX = 128;
+/** The platform's `data` / `data-backfill` schema limits: one value more and it rejects the whole message. */
+export const DATA_LIMITS = Object.freeze({ maxValues: 256, maxTagName: 128, maxString: 1024 });
 const cap = (s, n = REASON_MAX) => (typeof s === 'string' ? s : String(s ?? '')).slice(0, n);
+/** Cut a string to `n` characters without leaving half a surrogate pair. */
+const clipString = (s, n) => {
+  if (s.length <= n) return s;
+  const cut = s.slice(0, n);
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+};
 const okValue = (v) => (typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean' || typeof v === 'string';
 const errMessage = (err) => err?.reason ?? err?.message ?? String(err);
 
@@ -152,18 +162,39 @@ function guardInstance(name, inst, log) {
   /** @type {Map<object, unknown>} wrapper handle → the driver's own handle */
   const handles = new Map();
 
-  const sanitizeRead = (res, tags) => {
+  /** Devices already warned about returning more values than one message may carry. */
+  const tooManyWarned = new Set();
+
+  const sanitizeRead = (res, tags, deviceId) => {
     const wanted = new Set(tags.map((t) => t.name));
     const values = {};
-    for (const [k, v] of Object.entries(res?.values ?? {})) if (wanted.has(k) && okValue(v)) values[k] = v;
+    const limitErrors = {};
+    let kept = 0;
+    let offered = 0;
+    for (const [k, v] of Object.entries(res?.values ?? {})) {
+      if (!wanted.has(k) || !okValue(v)) continue;
+      if (k.length > DATA_LIMITS.maxTagName) {
+        limitErrors[k] = `tag name longer than ${DATA_LIMITS.maxTagName} characters: the platform would reject the whole message, so the value is left out`;
+        continue;
+      }
+      offered++;
+      if (kept >= DATA_LIMITS.maxValues) continue;
+      values[k] = typeof v === 'string' ? clipString(v, DATA_LIMITS.maxString) : v;
+      kept++;
+    }
+    if (offered > DATA_LIMITS.maxValues && !tooManyWarned.has(deviceId)) {
+      tooManyWarned.add(deviceId);
+      log.warn(`driver ${name}: device ${deviceId} returned ${offered} values in one reading; a message carries at most ${DATA_LIMITS.maxValues}, so only the first ${DATA_LIMITS.maxValues} are published`);
+    }
     /** @type {import('../core/types.js').ReadResult} */
     const out = { values, reachable: res?.reachable === undefined ? true : Boolean(res.reachable) };
     if (res?.reason !== undefined && res.reason !== null && res.reason !== '') out.reason = cap(res.reason);
+    const errors = {};
     if (res?.errors && typeof res.errors === 'object') {
-      const errors = {};
       for (const [k, v] of Object.entries(res.errors)) if (typeof v === 'string') errors[k] = cap(v, 256);
-      if (Object.keys(errors).length) out.errors = errors;
     }
+    Object.assign(errors, limitErrors);
+    if (Object.keys(errors).length) out.errors = errors;
     return out;
   };
 
@@ -183,7 +214,7 @@ function guardInstance(name, inst, log) {
     },
     async read(h, tags, opts) {
       try {
-        return sanitizeRead(await inst.read(own(h), tags, opts), tags);
+        return sanitizeRead(await inst.read(own(h), tags, opts), tags, h.deviceId);
       } catch (err) {
         return { values: {}, reachable: false, reason: cap(errMessage(err)) };
       }
