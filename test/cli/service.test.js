@@ -89,6 +89,18 @@ test('a version-manager Node is warned about', async (t) => {
   assert.match(io.err(), /version manager/);
 });
 
+test('an install.sh install pins its own Node and package, with no npx or version-manager complaint', async (t) => {
+  for (const prefix of ['/home/pi/.local/lib/synacl-gateway', '/opt/synacl-gateway']) {
+    const { io, cmd, ran } = setup(t, { execPath: `${prefix}/bin/node`, script: `${prefix}/lib/bin/synacl-gateway.js` });
+    assert.equal(await cmd(['install'], io), EXIT.OK, io.all());
+    assert.equal(io.err(), '');
+    assert.equal(ran.length, 3);
+    const p = setup(t, { execPath: `${prefix}/bin/node`, script: `${prefix}/lib/bin/synacl-gateway.js` });
+    assert.equal(await p.cmd(['print'], p.io), EXIT.OK);
+    assert.ok(p.io.out().split('\n').includes(`ExecStart=${prefix}/bin/node ${prefix}/lib/bin/synacl-gateway.js run --log-format json`));
+  }
+});
+
 test('install: prints the commands, then installs with sudo, reloads and enables', async (t) => {
   const { io, cmd, ran, temp } = setup(t);
   assert.equal(await cmd(['install'], io), EXIT.OK, io.all());
