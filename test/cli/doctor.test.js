@@ -46,6 +46,19 @@ test('a healthy setup: every check ok, exit 0, no secrets printed', async () => 
   assert.equal(st.calls.find((c) => c.path === '/platform/status').auth, false, 'platform status is public');
 });
 
+test('account features: exec and docker are reported with the other protocol flags', async () => {
+  const st = platformState();
+  let { code, out } = await runDoctor(st);
+  assert.equal(code, 0, out);
+  assert.match(out, /enabled for this account: host, mqtt-bridge, modbus-tcp\b/);
+  assert.match(out, /not enabled for this account: exec, docker \(devices of these protocols cannot be added\)/);
+  st.features = { ...st.features, protocol_exec: { enabled: true }, protocol_docker: { enabled: true } };
+  ({ code, out } = await runDoctor(st));
+  assert.equal(code, 0, out);
+  assert.match(out, /enabled for this account: host, mqtt-bridge, modbus-tcp, exec, docker/);
+  assert.doesNotMatch(out, /not enabled for this account/);
+});
+
 test('problems are reported with fixes and exit 5', async () => {
   const st = platformState();
   st.gateways[0].online = false;

@@ -43,7 +43,8 @@ Exit codes: 0 no problems · 5 problems found · 2 usage error · 1 internal err
 const DAY_MS = 24 * 3_600_000;
 const MAX_DEVICE_CHECKS = 25;
 const EVENT_TYPES = ['gateway/config-too-large', 'gateway/config-sync', 'quota/suspended', 'quota/rate-limited', 'modbus/timeout', 'device/offline'];
-const PROTOCOL_FLAGS = [['protocol_host', 'host'], ['protocol_mqtt_bridge', 'mqtt-bridge'], ['protocol_modbus_tcp', 'modbus-tcp']];
+const PROTOCOL_FLAGS = [['protocol_host', 'host'], ['protocol_mqtt_bridge', 'mqtt-bridge'], ['protocol_modbus_tcp', 'modbus-tcp'],
+  ['protocol_exec', 'exec'], ['protocol_docker', 'docker']];
 
 const clip = (s, n = 160) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const ago = (ms) => (ms < 90_000 ? `${Math.round(ms / 1000)} s ago` : ms < 5_400_000 ? `${Math.round(ms / 60_000)} min ago` : `${Math.round(ms / 3_600_000)} h ago`);
