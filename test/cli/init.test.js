@@ -29,6 +29,16 @@ test('config.json is written 0600 in a 0700 home, with every FileConfig key', { 
   assert.match(io.out(), /Next: synacl-gateway run/);
 });
 
+test('started as sgw, the next steps and the usage hint say sgw', async (t) => {
+  const io = { ...makeIo({ home: tmpHome(t) }), prog: 'sgw' };
+  assert.equal(await createInitCommand({ verify: okVerify })(ONE_LINER.slice(1), io), EXIT.OK, io.all());
+  assert.match(io.out(), /Next: sgw run/);
+  assert.match(io.out(), /sgw service install/);
+  const bad = { ...makeIo({ home: tmpHome(t) }), prog: 'sgw' };
+  assert.equal(await createInitCommand({ verify: okVerify })(['--no-such-flag'], bad), EXIT.USAGE);
+  assert.match(bad.err(), /Run "sgw init --help"/);
+});
+
 test('an existing loose home dir is tightened to 0700', { skip: !posix && 'POSIX modes' }, async (t) => {
   const home = tmpHome(t);
   chmodSync(home, 0o755);

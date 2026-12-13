@@ -78,16 +78,17 @@ export function createInitCommand(deps = {}) {
   /** @param {string[]} argv @param {CliIO} io */
   return async function init(argv, io) {
     const out = createOutput(io);
+    const prog = io.prog ?? 'synacl-gateway';
     let values;
     try {
       ({ values } = parseCommandArgs(argv, OPTIONS));
     } catch (err) {
-      out.error(err.message, 'Run "synacl-gateway init --help" for the flags.');
+      out.error(err.message, `Run "${prog} init --help" for the flags.`);
       return EXIT.USAGE;
     }
     if (values.help) { io.stdout.write(USAGE); return EXIT.OK; }
 
-    return saveIdentity(values, io, out, deps);
+    return saveIdentity(values, io, out, deps, { prog });
   };
 }
 

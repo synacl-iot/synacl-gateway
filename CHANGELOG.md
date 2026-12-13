@@ -24,6 +24,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - The capability report lists `exec` only when `config.json` defines a usable command (the command names are reported as `sensorModels.exec`), and `docker` only when `config.json` sets `docker.socketPath` or `docker.host`.
 - `SIGHUP` restarts the gateway in-process when the `exec` or `docker` section changed.
 - `service` help and its npx refusal name the install line next to `npm i -g`.
+- `init` names the program the way it was started in its next steps and its usage hint (`Next: sgw run` when run as `sgw`), as `login` and `wrap` already did.
 
 ### Fixed
 
