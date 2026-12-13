@@ -21,6 +21,62 @@
       "description": "Why the device is unreachable, e.g. `timeout`, `crc`, `lwt`.",
       "type": "string",
       "maxLength": 128
+    },
+    "bus": {
+      "description": "Bus scorecard for this device (gateway firmware 1.5.7 and later, Modbus devices): transaction counters SINCE THE GATEWAY BOOTED (never reset per pass) and a latency histogram measured from the first byte sent to the last byte received. Published with every per-device status — the topic is retained, so the last snapshot survives a backend restart. The backend keeps the latest snapshot for an hour and serves it as GET /devices/:id/bus-health.",
+      "type": "object",
+      "required": [
+        "ok",
+        "to",
+        "crc",
+        "exc",
+        "rt",
+        "h"
+      ],
+      "properties": {
+        "ok": {
+          "description": "Successful transactions.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "to": {
+          "description": "Timeouts — no reply within the response window.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "crc": {
+          "description": "Replies that failed the CRC check.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "exc": {
+          "description": "Modbus exception replies (illegal function/address/value…).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "rt": {
+          "description": "Retries issued after a failed attempt.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "le": {
+          "description": "The most recent exception code (1..255). Omitted while no exception has been seen since boot.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "h": {
+          "description": "Latency histogram: EXACTLY eight log2 buckets counting transactions that took ≤1, ≤2, ≤4, ≤8, ≤16, ≤32, ≤64 ms, and an open-ended eighth bucket for everything above 64 ms.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "minItems": 8,
+          "maxItems": 8
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

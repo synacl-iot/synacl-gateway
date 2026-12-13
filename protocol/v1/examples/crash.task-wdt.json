@@ -1,0 +1,14 @@
+{
+  "ts": 1758801700000,
+  "reason": "task_wdt",
+  "uptimeMs": 86400000,
+  "fw": "1.5.7",
+  "crumbs": {
+    "lastLog": [
+      "[modbus] 66f1a2b3c4d5e6f708192a3c read 1 regs @0 ..."
+    ],
+    "task": "updateTask",
+    "lastDevice": "66f1a2b3c4d5e6f708192a3c",
+    "lastFc": 3
+  }
+}

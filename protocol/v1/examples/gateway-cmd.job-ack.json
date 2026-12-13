@@ -1,0 +1,7 @@
+{
+  "command": "job/ack",
+  "localJobId": 42,
+  "event": "end",
+  "ts": 1759670400000,
+  "status": "applied"
+}

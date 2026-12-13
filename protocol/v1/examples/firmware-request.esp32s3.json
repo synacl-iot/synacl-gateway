@@ -1,0 +1,6 @@
+{
+  "type": "update",
+  "version": "2.0.1",
+  "board": "esp32s3",
+  "sha256": "3b1f0c5e9a7d2468ace0135792468ace0135792468ace0135792468ace013579"
+}

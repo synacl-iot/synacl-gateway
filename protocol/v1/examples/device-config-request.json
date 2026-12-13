@@ -1,0 +1,10 @@
+{
+  "version": 7,
+  "reported": {
+    "interval": 60,
+    "fw": "1.4.2"
+  },
+  "refused": {
+    "setpoint": "out of range 0-40"
+  }
+}

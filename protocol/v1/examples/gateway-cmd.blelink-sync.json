@@ -1,0 +1,8 @@
+{
+  "command": "blelink/sync",
+  "correlationId": "b7e4c2a1-5d3f-4a9e-8c7b-6f5e4d3c2b1a",
+  "v": 2,
+  "kid": "a1b2c3d4",
+  "b": "eyJ0Ijoic3luYyIsInNlcSI6OCwibm93IjoxNzY0MDAwMTAwLCJub3RCZWZvcmUiOjAsImRlbnkiOlt7Imp0aSI6IjAwMTEyMjMzNDQ1NTY2NzciLCJleHAiOjE3NjQ2MDQ4MDB9XSwiYWR2IjoiYWx3YXlzIn0",
+  "mac": "kBwq3J0tBio3CF0ibE-4Aw"
+}

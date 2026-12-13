@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- `protocol/v1/` synced with [synacl.com/protocol/v1](https://synacl.com/protocol/v1/) (#6): 33 schemas (9 new: `gateway-cmd-ack`, `crash`, `bus-tap`, `bus-scan`, `bus-capture`, `blelink-audit`, `blelink-audit-entries`, `device-config-request`, `device-config-push`), 106 examples (41 new) and 36 topics (8 new); 10 files changed upstream, none removed. What the gateway sends and does is unchanged: the new topics and gateway commands belong to firmware features this gateway does not implement (bus port, crash reports, Bluetooth phone link, device twin, job acknowledgements), it ignores those commands as before, and the new `config/request` keys `mh` / `jh` are optional. `data` and `data-backfill` now state the platform's bounds — at most 256 values per message, tag names up to 128 characters, string values up to 1024 — so a reading outside them is reported as an invalid outbound message (the platform rejects such a message whole). The built-in drivers stay inside them.
+
 ## [0.1.1] - 2026-10-05
 
 ### Fixed

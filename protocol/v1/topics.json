@@ -40,7 +40,7 @@
       "level": "core",
       "type": "configRequest",
       "handler": "config_request.js",
-      "notes": "Send on every boot AND every reconnect (config/push is not retained). The answer arrives on config/push; the same request also triggers macros/push and the job/config command, so ignore those if you do not implement them."
+      "notes": "Send on every boot AND every reconnect (config/push is not retained). The answer arrives on config/push; the same request also triggers macros/push and the job/config command (skipped when `mh` / `jh` show you already hold them, and never for a `part` > 0 request), so ignore those if you do not implement them."
     },
     {
       "id": "gateway.config-push",
@@ -129,7 +129,7 @@
       "retain": false,
       "level": "optional",
       "builder": "gatewayCmd",
-      "notes": "Commands to the gateway itself (restart, reset/config, debug, ble/scan, job/config, …). Ignore any `command` you do not recognise. job/config is re-sent after every config/request."
+      "notes": "Commands to the gateway itself (restart, reset/config, debug, ble/scan, job/config, identify, bus/*, and on ESP32-S3 link firmware the sealed / MAC'd blelink/key, blelink/sync, blelink/forget, …). Ignore any `command` you do not recognise. job/config is re-sent after a config/request whose `jh` does not match it; job/ack confirms a `job` boundary. A command carrying a correlationId is acknowledged on cmd/ack."
     },
     {
       "id": "gateway.device-cmd",
@@ -182,6 +182,31 @@
       "notes": "Acknowledges a command sent to a directly connected device."
     },
     {
+      "id": "device.config-request",
+      "direction": "up",
+      "scope": "device",
+      "suffix": "config/request",
+      "schema": "device-config-request",
+      "qos": 0,
+      "retain": false,
+      "level": "experimental",
+      "type": "deviceConfigRequest",
+      "handler": "device_config_request.js",
+      "notes": "Device twin: the settings a directly connected device runs ({version, reported, refused}) and a request for the ones it should run. Send on every boot AND every reconnect, and again after applying a config/push — that second request, carrying the version you applied and any keys you refused, is the acknowledgement. The answer arrives on config/push. Up to 5 requests per device are handled in any 10 seconds; more are dropped with no reply. Ignored (no reply) while the device twin is not enabled for the account."
+    },
+    {
+      "id": "device.config-push",
+      "direction": "down",
+      "scope": "device",
+      "suffix": "config/push",
+      "schema": "device-config-push",
+      "qos": 1,
+      "retain": false,
+      "level": "experimental",
+      "builder": "directConfigPush",
+      "notes": "Device twin: the WHOLE desired settings object {version, desired} (a key no longer listed was removed), or {version, unchanged:true} when your request's version is already current. Sent in reply to every config/request and right after a person saves the twin in the app. Subscribe on connect; apply, then send config/request with the new version."
+    },
+    {
       "id": "gateway.device-alert",
       "direction": "up",
       "scope": "gateway",
@@ -217,7 +242,7 @@
       "retain": false,
       "level": "optional",
       "builder": "firmwareRequest",
-      "notes": "Over-the-air update request. Report progress on firmware/response. The gateway is held busy (restart/reset refused) until a terminal status or 5 minutes."
+      "notes": "Over-the-air update request. Report progress on firmware/response. The gateway is held busy (restart/reset refused) until a terminal status or 5 minutes. A request without `type` (`{rn}`) asks for a capability report now; with a Bluetooth phone link the report carries bleLink.kproof over that rn."
     },
     {
       "id": "gateway.debug-response",
@@ -255,7 +280,7 @@
       "retain": false,
       "level": "optional",
       "builder": "macrosPush",
-      "notes": "The complete set of macro programs for this gateway. Re-sent after every config/request; replace your whole set each time."
+      "notes": "The complete set of macro programs for this gateway. Re-sent after a config/request whose `mh` does not match it; replace your whole set each time."
     },
     {
       "id": "gateway.macros-run",
@@ -318,7 +343,7 @@
       "level": "optional",
       "type": "jobEvent",
       "handler": "job_event.js",
-      "notes": "Job boundaries from the input configured by the job/config command. localJobId is the idempotency key — re-announce the same id after a reboot."
+      "notes": "Job boundaries from the input configured by the job/config command. localJobId is the idempotency key — re-announce the same id after a reboot. When job/config carried `jobAck: true`, each boundary is answered with a job/ack cmd once it is durably handled; keep it queued until then."
     },
     {
       "id": "gateway.discovery-ble",
@@ -332,6 +357,84 @@
       "type": "bleDiscovery",
       "handler": "discovery_ble.js",
       "notes": "Result of a ble/scan gateway command: the Bluetooth LE sensors heard nearby."
+    },
+    {
+      "id": "gateway.cmd-ack",
+      "direction": "up",
+      "scope": "gateway",
+      "suffix": "cmd/ack",
+      "schema": "gateway-cmd-ack",
+      "qos": 0,
+      "retain": false,
+      "level": "optional",
+      "type": "gatewayCmdAck",
+      "handler": "gateway_cmd_ack.js",
+      "notes": "Acknowledges a GATEWAY command that carried a correlationId (identify, bus/tap/start, bus/scan, bus/capture): one ack per command, before the command's own stream starts, status ok or error with a short reason. Not the per-device devices/{deviceId}/cmd/ack. Relayed live, not stored."
+    },
+    {
+      "id": "gateway.bus-tap",
+      "direction": "up",
+      "scope": "gateway",
+      "suffix": "bus/tap",
+      "schema": "bus-tap",
+      "qos": 0,
+      "retain": false,
+      "level": "experimental",
+      "type": "busTap",
+      "handler": "bus_tap.js",
+      "notes": "RS485 frame batches while a bus/tap/start is active: every 250 ms, at most 64 frames and ~3 KB, with a drop count. Stop on your own when the start's durationMs elapses. Relayed live to the gateway's debug room, not stored. Requires the busPort capability."
+    },
+    {
+      "id": "gateway.bus-scan",
+      "direction": "up",
+      "scope": "gateway",
+      "suffix": "bus/scan",
+      "schema": "bus-scan",
+      "qos": 0,
+      "retain": false,
+      "level": "experimental",
+      "type": "busScan",
+      "handler": "bus_scan.js",
+      "notes": "Progress (every ~2 s, cumulative found list) then the result of a bus/scan command, or an error after bus/scan/stop. Only the LAST message is kept, for 10 minutes (GET /gateway/:id/bus/discovered). Requires the busScan capability."
+    },
+    {
+      "id": "gateway.bus-capture",
+      "direction": "up",
+      "scope": "gateway",
+      "suffix": "bus/capture",
+      "schema": "bus-capture",
+      "qos": 0,
+      "retain": false,
+      "level": "experimental",
+      "type": "busCapture",
+      "handler": "bus_capture.js",
+      "notes": "One run-length-encoded digital capture of the RX line, the reply to a bus/capture command: one message per capture, ≤ 4096 base64 characters. Relayed live, not stored. Requires the busCapture capability."
+    },
+    {
+      "id": "gateway.crash",
+      "direction": "up",
+      "scope": "gateway",
+      "suffix": "crash",
+      "schema": "crash",
+      "qos": 0,
+      "retain": false,
+      "level": "optional",
+      "type": "crash",
+      "handler": "crash.js",
+      "notes": "Publish ONCE after reconnecting from a panic / watchdog / brownout reset, then clear it — never for a deliberate restart, power cycle or firmware update. Backtrace addresses raw (the platform symbolizes them against the `fw` you name). Stored 90 days, raises a critical gateway/crash event with a push notification."
+    },
+    {
+      "id": "gateway.blelink-audit",
+      "direction": "up",
+      "scope": "gateway",
+      "suffix": "blelink/audit",
+      "schema": "blelink-audit",
+      "qos": 0,
+      "retain": false,
+      "level": "experimental",
+      "type": "bleLinkAudit",
+      "handler": "blelink_audit.js",
+      "notes": "ESP32-S3 Bluetooth phone link only: on-site phone sessions (≤ 20 entries, at most one message per 10 s), MAC'd under the link key. A batch whose MAC fails is dropped whole; entries become Activity-log rows, attributed to a person only when the token belongs to this gateway and account."
     },
     {
       "id": "gateway.device-image-meta",

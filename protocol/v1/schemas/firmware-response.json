@@ -44,7 +44,7 @@
       "type": "integer"
     },
     "board": {
-      "description": "Capability report: board identifier, e.g. `nodemcu-32s`.",
+      "description": "Capability report: the firmware image line this unit runs — `nodemcu-32s` (classic ESP32, firmware 1.x; also what the platform assumes when absent) or `esp32s3` (ESP32-S3, firmware 2.x). A known board is stored on the gateway and decides which catalog it updates from, which flash manifest re-flashes it and which pin map validates its devices; an unknown string is kept in the report and treated as `nodemcu-32s`.",
       "type": "string"
     },
     "mac": {
@@ -82,6 +82,10 @@
       "description": "Capability report: can watch a digital input and open/close jobs from it (`job` topic, `job/config` command). Without it the app does not offer edge-owned jobs.",
       "type": "boolean"
     },
+    "jobAck": {
+      "description": "Capability report: when a job/config carries `jobAck: true`, keeps each `job` boundary queued until a `job/ack` command confirms it, resending with backoff. Informational — the backend acks every boundary it handles either way.",
+      "type": "boolean"
+    },
     "modbusFormats": {
       "description": "Capability report: decodes per-tag Modbus data formats (s16/u32/s32/f32 + word order) by reading two registers. Without it the platform refuses every non-u16 Modbus tag on this gateway.",
       "type": "boolean"
@@ -101,6 +105,129 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 65535
+    },
+    "busPort": {
+      "description": "Capability report: has the bus port (firmware 1.5.7+) — `identify`, `bus/tap/start|stop`, the gateway-level `cmd/ack`, the per-device `bus` health counters in device-status, and the `crash` report. Gates every bus-port route: without it the platform answers 422 FIRMWARE_TOO_OLD and the app hides the panes.",
+      "type": "boolean"
+    },
+    "busScan": {
+      "description": "Capability report: can run `bus/scan` (the slave sweep, firmware 1.5.8+). Without it the Scan button is hidden.",
+      "type": "boolean"
+    },
+    "busListen": {
+      "description": "Capability report: listen-only mode (firmware 1.5.8+) — the tap can observe a bus that has another master without ever transmitting.",
+      "type": "boolean"
+    },
+    "busCapture": {
+      "description": "Capability report: can run `bus/capture` (RMT sampling of the RX pad, firmware 1.5.8+). Without it the Capture button is hidden.",
+      "type": "boolean"
+    },
+    "coredump": {
+      "description": "Capability report: the partition table has a `coredump` partition, so a `crash` report carries `summary` (faulting PC + backtrace). Factory-flashed boards only — OTA cannot add a partition — so a fleet shows both values.",
+      "type": "boolean"
+    },
+    "chip": {
+      "description": "Capability report (ESP32-S3 line): the chip model the image runs on, `ESP.getChipModel()`, e.g. `ESP32-S3`. Informational.",
+      "type": "string",
+      "maxLength": 32
+    },
+    "psram": {
+      "description": "Capability report (ESP32-S3 line): PSRAM size in bytes, `ESP.getPsramSize()`; 0 = none found. Informational: the flasher, not the firmware, refuses a board without the required PSRAM.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1073741824
+    },
+    "flash": {
+      "description": "Capability report (ESP32-S3 line): flash chip size in bytes, `ESP.getFlashChipSize()`. Informational.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1073741824
+    },
+    "identifyPin": {
+      "description": "Capability report (ESP32-S3 line): the GPIO the `identify` command blinks (48, the board's RGB LED). Absent = GPIO 2, the classic onboard LED. The app names this pin when a device already claims it.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 48
+    },
+    "bleLink": {
+      "description": "Capability report (ESP32-S3 link firmware, 2.x): the Bluetooth phone link. EVERY field is self-reported evidence: the platform stores the object for display only and NEVER pins an identity from it (a gateway's identity key is pinned only during its setup — Bluetooth setup with the setup code, or the USB wizard). `kproof` is the one field that proves anything, and only when answering a `firmware/request` that carried `rn` (see firmware-request): `kproof = T16(HMAC-SHA256(K_gw[kid], \"SYN-BL2 have\" ‖ chip(u64 LE) ‖ kid(4) ‖ seq(u32 LE) ‖ rn(16)))`, base64url. Absent on the classic line and on S3 images without the link. `kproof` and `rn` are not stored.",
+      "type": "object",
+      "required": [
+        "v"
+      ],
+      "properties": {
+        "v": {
+          "description": "Link protocol version. 2 = this contract; the platform treats anything below 2 as no link.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 255
+        },
+        "pub": {
+          "description": "The gateway's X25519 identity public key, base64url without padding (32 bytes). Generated on the first boot of link firmware and kept across factory reset, OTA and app re-flash; a new one only after an erase of the whole flash.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+        },
+        "kid": {
+          "description": "The key id (8 lowercase hex) of the link key K_gw this gateway holds as current, or null when it holds none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{8}$"
+        },
+        "seq": {
+          "description": "The highest link-state sequence number this gateway has accepted (hseq; 0 with no key).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "adv": {
+          "description": "The advertising policy in force: `always`, `window` or `off`.",
+          "type": "string",
+          "enum": [
+            "always",
+            "window",
+            "off"
+          ]
+        },
+        "setup": {
+          "description": "true while the gateway was provisioned over Bluetooth and has not yet completed its first broker connection.",
+          "type": "boolean"
+        },
+        "code": {
+          "description": "true when the board carries a valid setup record (a setup code).",
+          "type": "boolean"
+        },
+        "setupFails": {
+          "description": "Lifetime failed setup-code attempts for the current setup record (a tamper hint shown on the gateway page).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "boots": {
+          "description": "Boot counter kept in the factory-reset-proof partition.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "floorS": {
+          "description": "The gateway's time floor, Unix seconds. More than 10 minutes ahead of server time triggers a time-correction sync with a new seq.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "kproof": {
+          "description": "Delivery / identity proof over the `rn` of the firmware/request this report answers (16 bytes, base64url). Present only in such a reply.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{22}$"
+        },
+        "rn": {
+          "description": "Optional echo of the firmware/request nonce this report answers (16 bytes, base64url).",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{22}$"
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

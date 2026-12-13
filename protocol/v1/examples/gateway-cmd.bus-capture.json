@@ -1,0 +1,6 @@
+{
+  "command": "bus/capture",
+  "correlationId": "7a2e5c91-3f4b-4d8e-9a6c-1b2d3e4f5a60",
+  "trigger": "next-rx",
+  "maxMs": 500
+}

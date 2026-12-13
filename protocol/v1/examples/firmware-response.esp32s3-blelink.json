@@ -1,0 +1,74 @@
+{
+  "version": "2.0.0",
+  "schemaVersion": 2,
+  "board": "esp32s3",
+  "mac": "84c7bb5660e4",
+  "chip": "ESP32-S3",
+  "psram": 8388608,
+  "flash": 16777216,
+  "identifyPin": 48,
+  "debug": true,
+  "ethernet": true,
+  "buffering": true,
+  "modbusFormats": true,
+  "coredump": true,
+  "busPort": true,
+  "busScan": false,
+  "busListen": false,
+  "busCapture": false,
+  "net": {
+    "mode": "auto",
+    "addr": "dhcp",
+    "ip": "",
+    "mask": "",
+    "gw": "",
+    "dns": ""
+  },
+  "protocols": [
+    "rs485",
+    "modbus-tcp",
+    "mqtt-direct",
+    "http",
+    "gpio-digital-in",
+    "gpio-digital-out",
+    "gpio-analog",
+    "gpio-pwm",
+    "gpio-stepper",
+    "gpio-servo",
+    "gpio-motor",
+    "i2c",
+    "spi",
+    "1-wire",
+    "uart",
+    "can",
+    "mbus",
+    "gps"
+  ],
+  "sensorModels": {
+    "i2c": [
+      "BME280",
+      "BMP280",
+      "SHT31",
+      "ADS1115",
+      "generic"
+    ],
+    "spi": [
+      "MAX31855",
+      "MAX6675"
+    ]
+  },
+  "bleLink": {
+    "v": 2,
+    "pub": "uvkmG3CJCEQ4m0QFx1ag8HNnjreJzMMmCkRIEbqaABw",
+    "kid": "a1b2c3d4",
+    "seq": 7,
+    "adv": "always",
+    "setup": false,
+    "code": true,
+    "setupFails": 0,
+    "boots": 12,
+    "floorS": 1764000100,
+    "kproof": "muXV77eyHp_2ubCHmSWM2Q",
+    "rn": "iBTKFYTRXcVP5x3Eid1c1w"
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://synacl.com/protocol/v1/schemas/blelink-audit.json",
+  "title": "Bluetooth phone link audit batch (gateway -> cloud)",
+  "description": "ESP32-S3 link firmware only. Published on `<prefix>/blelink/audit` (at most one message per 10 s) to put on-site Bluetooth sessions into the account's Activity log. `e` is a JSON ARRAY serialised as a string (the entry shape is blelink-audit-entries.json, at most 20 entries) and `mac = T16(HMAC-SHA256(K_gw, \"SYN-BL2 audit\" ‖ chip(u64 LE) ‖ seq(u32 LE) ‖ the UTF-8 bytes of e))`, base64url, under the CURRENT link key (the previous one is also accepted while it is kept). The platform drops the whole batch when the MAC does not verify (and raises a `gateway/link-audit-forged` event), de-duplicates on the gateway and `seq`, and attributes an entry to a person only when its `jti` is a token the platform issued for THIS gateway in THIS account; every row reads as reported by the gateway. Sessions that happened before the gateway had a key (setup) wait in flash and are uploaded once the first key is installed. Undeclared keys are stripped.",
+  "type": "object",
+  "required": [
+    "v",
+    "seq",
+    "e",
+    "mac"
+  ],
+  "properties": {
+    "v": {
+      "description": "Link protocol version.",
+      "const": 2
+    },
+    "seq": {
+      "description": "The gateway's upload counter for this batch (u32), covered by the MAC.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "e": {
+      "description": "The entries: a JSON array (≤ 20 items, see blelink-audit-entries.json) as a string. MAC'd exactly as sent.",
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 3600
+    },
+    "dropped": {
+      "description": "Entries the gateway had to discard (ring overflow) since the last upload. Not MAC'd; informational.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "kid": {
+      "description": "Optional: the key id the MAC is under (8 lowercase hex).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}$"
+    },
+    "mac": {
+      "description": "See the schema description (16 bytes, base64url).",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{22}$"
+    }
+  },
+  "additionalProperties": false
+}

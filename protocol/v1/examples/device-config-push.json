@@ -1,0 +1,7 @@
+{
+  "version": 8,
+  "desired": {
+    "interval": 60,
+    "setpoint": 22.5
+  }
+}
