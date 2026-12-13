@@ -4,7 +4,19 @@ A Raspberry Pi is the typical home for synacl-gateway: it sits next to the equip
 
 Tested target: a Pi 3, 4, 5 or Zero 2 W on **64-bit Raspberry Pi OS**. Use the 64-bit image (Raspberry Pi Imager offers it for every board that supports it); the Node.js packages below are built for `arm64`.
 
-## 1. Node.js
+## 1. Install
+
+As your normal user (`pi`, or whatever you named it), not with `sudo`:
+
+```sh
+curl -fsSL https://synacl.com/install | sh
+```
+
+This installs synacl-gateway with its own Node.js into `~/.local/lib/synacl-gateway` and links `sgw` (and `synacl-gateway`) into `~/.local/bin`. The Pi needs no Node.js, and a Node.js it already has is left alone. It also works on 32-bit Raspberry Pi OS (Pi 2 and newer), but not on a Pi 1, Zero or Zero W. Raspberry Pi OS puts `~/.local/bin` on your `PATH` from the next login once the directory exists; the installer prints the line to add if it isn't there yet. What it does, where the files go, and how to check the download by hand: [install.md](install.md).
+
+Then skip to [Register](#2-install-and-register): use `sgw` wherever this page says `synacl-gateway`.
+
+### Or with Node.js and npm
 
 synacl-gateway needs Node.js 20.11 or newer, and 22 LTS is recommended. Check what you have:
 
@@ -32,6 +44,8 @@ node --version
 Node from NodeSource or `apt` lives in `/usr/bin/node`, which is what the systemd unit expects. A Node from `nvm` or another version manager works for running in the foreground, but a service pinned to it breaks when you switch versions; `service install` warns about that.
 
 ## 2. Install and register
+
+With npm (skip this if you used the install line above):
 
 ```sh
 sudo npm i -g synacl-gateway
@@ -96,16 +110,24 @@ Everything the gateway writes is under `~/.synacl-gateway`: `config.json`, the p
 
 ## 6. Updating and removing
 
+Installed with the install line: run it again, then restart the service (the installer prints this line when the service needs it):
+
+```sh
+curl -fsSL https://synacl.com/install | sh && sudo systemctl restart synacl-gateway
+```
+
+Installed with npm:
+
 ```sh
 sudo npm i -g synacl-gateway@latest && sudo systemctl restart synacl-gateway
 ```
 
-The version the gateway reports to the platform (shown as its firmware in the app) is the package version. To remove it:
+`sgw upgrade` prints the right one for your install. The version the gateway reports to the platform (shown as its firmware in the app) is the package version. To remove it:
 
 ```sh
 synacl-gateway service uninstall       # stops and removes the unit; config.json and state are kept
-sudo npm rm -g synacl-gateway
-rm -rf ~/.synacl-gateway               # the settings, state and buffer
+curl -fsSL https://synacl.com/install | sh -s -- --uninstall    # or, for npm: sudo npm rm -g synacl-gateway
+rm -rf ~/.synacl-gateway               # the settings, state and buffer (or add --purge to the line above)
 ```
 
 ## Docker on a Pi

@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Install without Node.js: `curl -fsSL https://synacl.com/install | sh` ([docs/install.md](docs/install.md)). Each GitHub release carries self-contained builds `sgw-<version>-<os>-<arch>.tar.gz` for `linux-x64`, `linux-arm64`, `linux-armv7l` (glibc 2.28 or newer), `darwin-arm64` and `darwin-x64` (macOS 13.5 or newer): the official Node.js binary, unmodified (24.24.0; 22.24.0 on `linux-armv7l`, where Node.js 24 has no build), the package as published with its production dependencies, and `sgw` / `synacl-gateway` launchers. Alongside them: `SHA256SUMS`, a build provenance attestation for every file (`gh attestation verify`), and `install.sh` with that release's checksums built in.
+- `install.sh` installs for the user (`~/.local/lib/synacl-gateway`, links in `~/.local/bin`) or, as root or with `--system`, system-wide (`/opt/synacl-gateway`, `/usr/local/bin`). It checks the checksum and that the new copy runs before swapping it in by renaming the directory, restarts a running `synacl-gateway` service that uses it, never prompts and never runs `sudo`; `--uninstall` and `--purge` remove it again. Alpine/musl, glibc older than 2.28, ARMv6 and Windows are refused with the alternative (Docker or npm).
+- `upgrade` prints the command that upgrades this copy for the way it was installed (install line, `npm i -g`, a project dependency, npx, the Docker image or a git checkout). It runs nothing.
+- A driver copied into `$SYNACL_GATEWAY_HOME/drivers` can import `synacl-gateway/driver` without npm: when `config.json` lists drivers and `drivers/node_modules/synacl-gateway` is missing, the gateway links it to the running copy.
+
+### Changed
+
+- `service` help and its npx refusal name the install line next to `npm i -g`.
+
 ## [0.1.1] - 2026-10-05
 
 ### Fixed
