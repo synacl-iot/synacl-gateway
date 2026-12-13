@@ -17,7 +17,7 @@ The words in **bold** below are the labels in the app's *Add device* form; the c
 | `exec` (0.2) | `exec` | `exec` | no |
 | `docker` (0.2) | `docker` | `docker` | no |
 
-`exec` and `docker` are offered in the app only for a software gateway that lists them in its capability report, and only once the platform has enabled them for your account.
+`exec` and `docker` are **off until you switch them on in this gateway's `config.json`** (`exec`: define a command; `docker`: say where the engine is). Only then does the gateway list them in its capability report, and the app offers them only for a gateway that lists them, and only once the platform has enabled them for your account.
 
 A device whose protocol no driver serves gets a retained status of `reachable: false` with the reason `unsupported protocol: <name>` and never publishes data. `synacl-gateway doctor` lists the protocols this gateway reported and the ones enabled for your account.
 
@@ -260,7 +260,7 @@ The device is reachable when at least one tag got a value; otherwise its reason 
 | `exec/timeout` | The command did not finish within `timeoutMs` and was killed (also reported when the gateway was stopping, or a read was cancelled before the command finished). | Raise `timeoutMs`, or make the command faster. |
 | `exec/exit_<n>` | The command exited with code `n` (with `parse` `number`, `json` or `text`). `127`: the program was not found; `126`: it cannot be run (not executable, no permission). | Run it by hand as the gateway's user: `sudo -u <user> /usr/local/bin/…`. |
 | `exec/parse` | The output did not give a value: no number, not JSON, nothing at the JSON path, no output, or more than 64 KB. | Check what the command prints, and the tag's JSON path. |
-| `exec/config_insecure` | `config.json` can be changed by someone other than the gateway's user: it is writable by its group or by every user, or owned by another user (not root). Every command is refused, and the gateway says so at start-up (`exec: refusing every command in …`). | `chmod 600` the file (owned by the gateway's user), then restart the gateway. On Windows the file is not checked. |
+| `exec/config_insecure` | `config.json` can be changed by someone other than the gateway's user: it is writable by its group or by every user, or owned by another user (not root). Every command is refused, and the gateway says so at start-up (`exec: refusing every command in …`). | `chmod 600` the file (owned by the gateway's user), then **restart** the gateway (`sudo systemctl restart synacl-gateway`): a reload is not enough, because `chmod` leaves the file's contents unchanged and a reload acts only on changed settings. On Windows the file is not checked. |
 
 Per-tag errors are the reason, sometimes followed by a detail: `exec/parse: nothing at "disk.free"`, `exec/exit_127: program not found`, `exec/timeout: killed after 10000 ms`. They never contain the command's output or arguments. A failing command is logged once when it starts failing (`exec: command "backup_age_h" exited with code 2 (exec/exit_2)`) and once when it works again; its arguments and output never appear in the log, which can be streamed to the platform.
 
@@ -268,13 +268,17 @@ Per-tag errors are the reason, sometimes followed by a detail: `exec/parse: noth
 
 Reads the state of one container — or counts of all containers — from the Docker Engine API on this machine. It is **read-only**: it cannot start, stop, create or exec into anything, and it does not read container logs.
 
-### Giving the gateway access (`config.json`)
+### Switching it on (`config.json`)
+
+The driver is **off until `config.json` says where the engine is**. `init` writes `"docker": {}`, which means off: there is no default socket, so access to Docker on this machine — membership of the `docker` group, say — never by itself lets the platform read containers. To switch it on, set the socket (usually `/var/run/docker.sock`; `//./pipe/docker_engine` on Windows):
 
 ```json
 "docker": { "socketPath": "/var/run/docker.sock" }
 ```
 
-or, for an engine or a socket proxy reached over TCP, `"docker": { "host": "http://127.0.0.1:2375" }`. Unset, the driver uses `/var/run/docker.sock` (`//./pipe/docker_engine` on Windows). Only plain HTTP is supported for `host`; TLS to the engine (port 2376) is not. With both set, `socketPath` is used and a warning logged. The address comes only from this file, never from the app.
+or, for an engine or a socket proxy reached over TCP, `"docker": { "host": "http://127.0.0.1:2375" }`. Only plain HTTP is supported for `host`; TLS to the engine (port 2376) is not. With both set, `socketPath` is used and a warning logged. The address comes only from this file, never from the app. Then `sudo systemctl reload synacl-gateway` (or `kill -HUP <pid>`): a changed `docker` section restarts the gateway in-process, and the log says `docker: reading the Docker engine at /var/run/docker.sock`.
+
+Switched on, `docker` is listed in the capability report, and so offered in the app. Switched off, it is not listed; a Docker device configured earlier still gets an answer, `docker/no_socket` with the detail `Docker is not switched on in config.json`.
 
 The gateway's user needs access to the socket — normally membership of the `docker` group (`sudo usermod -aG docker <user>`, then restart the gateway's service). **That access is equivalent to root on the machine**: read [security](security.md#docker-docker) first; a socket proxy that allows only reads is the safer set-up. For the gateway's own container image, see [Docker](docker.md#docker-devices-giving-the-container-the-socket).
 
@@ -330,7 +334,7 @@ A container device is reachable when the engine answered for the container: a st
 
 | Reason | Meaning | Fix |
 |---|---|---|
-| `docker/no_socket` | The engine cannot be reached: no socket at the path (Docker is not installed, or the socket is not mounted into the gateway's container), the daemon is not running, the TCP host refused, or the `docker` section of `config.json` is invalid (logged at start-up). | `docker info` as the gateway's user; check `docker.socketPath`. |
+| `docker/no_socket` | The engine cannot be reached: the driver is not switched on (`config.json` sets neither `docker.socketPath` nor `docker.host`), no socket at the path (Docker is not installed, or the socket is not mounted into the gateway's container), the daemon is not running, the TCP host refused, or the `docker` section of `config.json` is invalid (logged at start-up). | [Switch it on](#switching-it-on-configjson); `docker info` as the gateway's user; check `docker.socketPath`. |
 | `docker/permission_denied` | The socket is there but the gateway's user may not use it (`EACCES`), or a socket proxy refused the request (HTTP 401/403). | Add the user to the `docker` group and restart the service; on a proxy, allow reading containers. |
 | `docker/no_such_container` | The engine knows no container by that name or id (removed, renamed, a typo), or the configured value is not a valid name. | `docker ps -a`. Use the name rather than the id: Compose keeps names when it recreates a container. |
 | `docker/no_healthcheck` | (tag error on `health`) The container has no healthcheck. | Add a `HEALTHCHECK` to the image or `healthcheck:` in Compose, or remove the tag. |

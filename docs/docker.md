@@ -115,7 +115,7 @@ docker run -d --init --restart unless-stopped -v synacl:/data \
   --name synacl-gateway ghcr.io/synacl-iot/synacl-gateway
 ```
 
-The default `docker.socketPath` is `/var/run/docker.sock`, so `config.json` needs no change. Without `--group-add` the reads fail with `docker/permission_denied`; without the mount, `docker/no_socket`. Adding `:ro` to the mount changes nothing about what the API allows — it only stops the socket file from being replaced.
+Then switch the driver on in `/data/config.json` — mounting the socket alone does not: `"docker": { "socketPath": "/var/run/docker.sock" }`, and `docker restart synacl-gateway`. Until then `docker` is not in the gateway's capability report and Docker devices read `docker/no_socket` ([drivers](drivers.md#switching-it-on-configjson)). Without `--group-add` the reads fail with `docker/permission_denied`; without the mount, `docker/no_socket`. Adding `:ro` to the mount changes nothing about what the API allows — it only stops the socket file from being replaced.
 
 **A read-only proxy (safer).** Let a socket proxy hold the socket and forward only reads of containers, on a network that only the gateway shares with it:
 
@@ -146,7 +146,7 @@ volumes:
 
 and in `/data/config.json`: `"docker": { "host": "http://docker-proxy:2375" }`, then `docker compose restart gateway`. Even a compromised gateway can then only read container state.
 
-**Commands (`exec`) in the container** run inside the gateway's container: they see its filesystem and its tools (the image is Alpine with Node.js), not the host's. `config.json` in the volume is `0600` and owned by `node`; a bind-mounted file that the group or everyone can write makes the gateway refuse every command (`exec/config_insecure`).
+**Commands (`exec`) in the container** run inside the gateway's container: they see its filesystem and its tools (the image is Alpine with Node.js), not the host's. `config.json` in the volume is `0600` and owned by `node`; a bind-mounted file that the group or everyone can write makes the gateway refuse every command (`exec/config_insecure`) until the mode is fixed and the container restarted.
 
 ## Updating
 

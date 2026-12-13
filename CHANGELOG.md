@@ -7,12 +7,13 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - `exec` driver: publishes what commands defined in `config.json` (`exec.commands.<name>`: `argv`, `parse` `number`/`json`/`exit`/`text`, `timeoutMs`, `minIntervalMs`) print; a tag names a command and may pick a value with a JSON path. The platform can only name a command, never define or change one. Commands run without a shell from an absolute path, with only `PATH`, `HOME` and `LANG`, no input, output capped at 64 KB, stderr discarded; on timeout their whole process group is killed; one run per command at a time, at most one every 5 s. The section is refused (`exec/config_insecure`) when `config.json` can be written by others. Reasons: `exec/unknown_command`, `exec/timeout`, `exec/exit_<n>`, `exec/parse`, `exec/config_insecure`.
-- `docker` driver: a container's `running`, `health`, `restart_count`, `exit_code`, `uptime_s`, `cpu_pct`, `mem_used_pct`, `mem_bytes`, `oom_killed`, or the engine's `containers.running`/`stopped`/`unhealthy`, read-only through the Docker Engine API at `docker.socketPath` (default `/var/run/docker.sock`) or `docker.host`. Four allowlisted `GET` requests, nothing else; the container environment, labels and mounts are never read out. Reasons: `docker/no_socket`, `docker/permission_denied`, `docker/no_such_container`, `docker/no_healthcheck`, `docker/api_error`.
-- `config.json` sections `exec` and `docker` (`init` writes them empty).
+- `docker` driver: a container's `running`, `health`, `restart_count`, `exit_code`, `uptime_s`, `cpu_pct`, `mem_used_pct`, `mem_bytes`, `oom_killed`, or the engine's `containers.running`/`stopped`/`unhealthy`, read-only through the Docker Engine API. **Off until switched on in `config.json`** with `docker.socketPath` (usually `/var/run/docker.sock`) or `docker.host`: there is no default socket, so access to Docker alone never lets the platform read containers; switched off, Docker devices read `docker/no_socket`. Four allowlisted `GET` requests, nothing else; the container environment, labels and mounts are never read out. Reasons: `docker/no_socket`, `docker/permission_denied`, `docker/no_such_container`, `docker/no_healthcheck`, `docker/api_error`.
+- `config.json` sections `exec` and `docker` (`init` writes them empty: both drivers off).
+- `doctor` reports whether `exec` and `docker` are enabled for the account (`protocol_exec`, `protocol_docker`).
 
 ### Changed
 
-- The capability report lists `docker`, and `exec` only when `config.json` defines a usable command; the command names are reported as `sensorModels.exec`.
+- The capability report lists `exec` only when `config.json` defines a usable command (the command names are reported as `sensorModels.exec`), and `docker` only when `config.json` sets `docker.socketPath` or `docker.host`.
 - `SIGHUP` restarts the gateway in-process when the `exec` or `docker` section changed.
 
 ### Fixed

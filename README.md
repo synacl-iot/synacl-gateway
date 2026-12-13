@@ -73,7 +73,7 @@ State lives in the `synacl` volume. Add `--network host` for the machine's real 
 | **Local MQTT bridge** | `mqtt-bridge` | Topics on a broker you already have — Tasmota, zigbee2mqtt, Home Assistant, a PLC — mapped onto device tags | not in 0.1 |
 | **Modbus TCP** | `modbus-tcp` | Holding and input registers, coils and discrete inputs; u16/s16/u32/s32/f32 with either word order | one coil (FC05) or one register (FC06) |
 | `exec` | `exec` | What commands defined in this machine's `config.json` print — never commands from the cloud | — |
-| `docker` | `docker` | A container's state, health, restarts, CPU and memory, or the engine's container counts; read-only | — |
+| `docker` | `docker` | A container's state, health, restarts, CPU and memory, or the engine's container counts; read-only, off until `config.json` names the socket | — |
 
 Every driver, its settings and every status reason it can report: [docs/drivers.md](docs/drivers.md). `synacl-gateway metrics` shows what a Host metrics device on this machine would publish, and which metrics it cannot provide.
 
