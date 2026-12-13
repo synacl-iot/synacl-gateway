@@ -1,8 +1,9 @@
 #!/bin/sh
 # Smoke test of a self-contained build on a Linux machine without Node.js, run as root inside a
 # fresh container (CI: debian:12-slim): install.sh served from SGW_DOWNLOAD_BASE, the installed
-# sgw, a second run over the first (the upgrade path), a damaged download, a per-user install,
-# uninstall and purge. Needs curl and useradd/su in the container.
+# sgw, a second run over the first (the upgrade path), a previous copy another user owns (not
+# run), a damaged download, a per-user install, uninstall and purge. Needs curl and useradd/su in
+# the container.
 #
 #   SGW_DOWNLOAD_BASE=http://files:8000 sh dist-smoke.sh <version>
 set -eu
@@ -48,6 +49,14 @@ grep -qF "Reinstalled synacl-gateway $version in /opt/synacl-gateway" /tmp/again
 for f in /opt/.synacl-gateway.*; do
   if [ -e "$f" ]; then fail "a staging directory was left behind: $f"; fi
 done
+
+step "a previous copy another user could change is not run"
+printf '#!/bin/sh\ntouch /tmp/foreign-ran\n' > /opt/synacl-gateway/bin/sgw
+chown 65534 /opt/synacl-gateway/bin/sgw
+installer | tee /tmp/foreign.txt
+[ ! -e /tmp/foreign-ran ] || fail "the installer ran a program another user could change"
+grep -qF "Installed synacl-gateway $version in /opt/synacl-gateway, replacing the previous copy" /tmp/foreign.txt || fail "foreign tree"
+[ "$(sgw --version)" = "$version" ] || fail "sgw --version after replacing a foreign tree"
 
 step "a damaged download is refused"
 mkdir -p /tmp/bad

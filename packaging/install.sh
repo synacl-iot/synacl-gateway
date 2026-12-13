@@ -167,6 +167,15 @@ home_of() {
   return 1
 }
 
+# tree_is_ours DIR: true when DIR and everything in it belongs to root or to this user, and
+# nothing in it (links aside) is writable by group or others — only then is a program from it
+# run (as root it would otherwise run whatever another user put there).
+tree_is_ours() {
+  [ -d "$1" ] || return 1
+  tio_bad=$(find -H "$1" \( \( ! -user 0 ! -user "$uid" \) -o \( ! -type l \( -perm -0020 -o -perm -0002 \) \) \) -print 2>/dev/null | sed -n 1p) || return 1
+  [ -z "$tio_bad" ]
+}
+
 cleanup() {
   if [ -n "${tmp:-}" ]; then rm -rf "$tmp"; fi
   if [ -n "${stage:-}" ]; then rm -rf "$stage"; fi
@@ -365,8 +374,15 @@ main() {
   [ "$ran" = "$version" ] || die "the unpacked build says it is version \"$ran\", not $version"
 
   old=
+  had_old=0
   if [ -e "$prefix" ]; then
-    old=$("$prefix/bin/sgw" --version </dev/null 2>/dev/null || true)
+    had_old=1
+    # Ask the previous copy its version only when nobody else could have changed it.
+    if tree_is_ours "$prefix"; then
+      old=$("$prefix/bin/sgw" --version </dev/null 2>/dev/null || true)
+    else
+      warn "$prefix contains files owned or writable by another user; its version was not checked (the new copy replaces all of it)"
+    fi
     mv "$prefix" "$stage/previous" || die "could not move $prefix aside"
     if ! mv "$new" "$prefix"; then
       mv "$stage/previous" "$prefix" || true
@@ -388,8 +404,10 @@ main() {
     ln -s "$prefix/bin/$name" "$bindir/$name"
   done
 
-  if [ -z "$old" ]; then
+  if [ "$had_old" = 0 ]; then
     say "Installed synacl-gateway $version in $prefix"
+  elif [ -z "$old" ]; then
+    say "Installed synacl-gateway $version in $prefix, replacing the previous copy"
   elif [ "$old" = "$version" ]; then
     say "Reinstalled synacl-gateway $version in $prefix"
   else
@@ -422,7 +440,7 @@ main() {
 
   restart_service
 
-  if [ -z "$old" ]; then
+  if [ "$had_old" = 0 ]; then
     say ""
     if [ "$uid" = 0 ]; then say "Next, as the user the gateway should run as (not root):"; else say "Next:"; fi
     say "  link this machine to your Synacl account:   $sgw login"
