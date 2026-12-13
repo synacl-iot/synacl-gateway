@@ -167,15 +167,23 @@ export function defaultSettings() {
     backfill: { maxBytes: 67108864, maxAgeHours: 168, batchIntervalMs: 1000 },
     host: { diskPath: '/' },
     bridge: { rejectUnauthorized: true },
+    exec: { commands: {} },
+    docker: {},
     log: { level: 'info', format: 'auto' },
   };
 }
+
+/**
+ * Where loadFileConfig read the settings from (src/drivers/exec.js refuses commands from a file
+ * others can write). A Symbol: JSON cannot set it and config.json never gets it written back.
+ */
+export const CONFIG_FILE = Symbol.for('synacl-gateway.configFile');
 
 /** Fills missing keys (one level deep for the section objects) without dropping unknown ones. */
 export function withDefaults(cfg) {
   const d = defaultSettings();
   const out = { schema: 1, ...d, ...cfg };
-  for (const k of ['tls', 'backfill', 'host', 'bridge', 'log']) {
+  for (const k of ['tls', 'backfill', 'host', 'bridge', 'exec', 'docker', 'log']) {
     out[k] = { ...d[k], ...(isPlainObject(cfg?.[k]) ? cfg[k] : {}) };
   }
   if (!Array.isArray(out.drivers)) out.drivers = [];
@@ -253,6 +261,7 @@ export function loadFileConfig({ home, configPath, env = {} }) {
     envKeys.push('SYNACL_HOST_DISK_PATH');
   }
   const config = withDefaults(cfg);
+  if (file) config[CONFIG_FILE] = path;
   if (config.api === undefined) config.api = deriveApi(config.broker);
   if (!config.createdAt) config.createdAt = new Date().toISOString();
   const prefix = file ? `${path}: ` : '';

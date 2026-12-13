@@ -63,9 +63,9 @@ const registry = (config = {}, extra = []) => {
   return createDriverRegistry({ config: { gateway: 'gw-test-1', ...config }, home, log, clock: realClock, signal: new AbortController().signal, extra }).then((r) => ({ r, log }));
 };
 
-test('built-ins: host, mqtt-bridge, modbus-tcp; merged capabilities', async () => {
+test('built-ins: host, mqtt-bridge, modbus-tcp, docker (exec only with commands); merged capabilities', async () => {
   const { r, log } = await registry();
-  assert.deepEqual(r.protocols(), ['host', 'mqtt-bridge', 'modbus-tcp']);
+  assert.deepEqual(r.protocols(), ['host', 'mqtt-bridge', 'modbus-tcp', 'docker']);
   assert.deepEqual(r.capabilities(), { modbusFormats: true, sensorModels: {} });
   assert.equal(r.forProtocol('rs485'), null);
   for (const p of r.protocols()) {
@@ -78,15 +78,16 @@ test('built-ins: host, mqtt-bridge, modbus-tcp; merged capabilities', async () =
   assert.equal(typeof r.forProtocol('mqtt-bridge').status, 'function');
   assert.equal(r.forProtocol('host').write, undefined, 'optional methods stay absent');
   assert.equal(r.forProtocol('host').status, undefined);
-  assert.deepEqual(r.drivers().map((d) => d.name), ['host', 'mqtt-bridge', 'modbus-tcp']);
+  assert.equal(typeof r.forProtocol('exec').read, 'function', 'exec still serves its protocol unlisted, so a leftover device says why');
+  assert.deepEqual(r.drivers().map((d) => d.name), ['host', 'mqtt-bridge', 'modbus-tcp', 'exec', 'docker']);
   assert.equal(log.lines.filter((l) => l.level !== 'debug').length, 0);
-  assert.equal(BUILTIN_DRIVERS.length, 3);
+  assert.equal(BUILTIN_DRIVERS.length, 5);
 });
 
 test('packages from the drivers directory load after the built-ins (incl. ESM-only and the shipped example)', async () => {
   const { r, log } = await registry({ drivers: ['synacl-driver-plain', 'synacl-driver-esm-only', 'synacl-driver-example'] });
   assert.equal(log.lines.filter((l) => l.level === 'error').length, 0, log.text());
-  assert.deepEqual(r.protocols(), ['host', 'mqtt-bridge', 'modbus-tcp', 'plain', 'esm', 'http']);
+  assert.deepEqual(r.protocols(), ['host', 'mqtt-bridge', 'modbus-tcp', 'docker', 'plain', 'esm', 'http']);
   assert.deepEqual(r.capabilities(), { modbusFormats: true, sensorModels: { i2c: ['BME280'] } });
   const inst = r.forProtocol('plain');
   const h = await inst.open(makeDevice({ protocol: 'plain', tags: [{ name: 't' }] }));
@@ -102,7 +103,7 @@ test('a path entry loads too; a later driver for a protocol wins, with a warning
   const inst = r.forProtocol('host');
   const h = await inst.open(makeDevice({ protocol: 'host', tags: [{ name: 'x' }] }));
   assert.deepEqual((await inst.read(h, [{ name: 'x' }], { reason: 'interval' })).values, { x: 7 });
-  assert.deepEqual(r.drivers().map((d) => d.name), ['mqtt-bridge', 'modbus-tcp', 'my-host']);
+  assert.deepEqual(r.drivers().map((d) => d.name), ['mqtt-bridge', 'modbus-tcp', 'exec', 'docker', 'my-host']);
 });
 
 test('apiVersion other than 1 is refused; a missing package is reported with the install hint', async () => {
@@ -114,7 +115,7 @@ test('apiVersion other than 1 is refused; a missing package is reported with the
   assert.match(errs[1].error, /npm i --prefix .*drivers synacl-driver-not-installed/);
   assert.match(errs[3].error, /imports synacl-gateway, which is not installed next to it/);
   assert.equal(log.lines.filter((l) => l.level === 'error').length, 4);
-  assert.deepEqual(r.protocols(), ['host', 'mqtt-bridge', 'modbus-tcp'], 'the gateway still runs with what loaded');
+  assert.deepEqual(r.protocols(), ['host', 'mqtt-bridge', 'modbus-tcp', 'docker'], 'the gateway still runs with what loaded');
 });
 
 test('an ES-module .js driver outside a "type": "module" package loads, or says how to fix it', async () => {

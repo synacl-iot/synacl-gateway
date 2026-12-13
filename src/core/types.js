@@ -105,6 +105,11 @@
  * @property {{maxBytes: number, maxAgeHours: number, batchIntervalMs: number}} backfill
  * @property {{diskPath: string}} host  Filesystem the host driver reports as `disk.used_pct`.
  * @property {{rejectUnauthorized: boolean}} bridge  TLS verification for local brokers.
+ * @property {{commands: Object<string, {argv: string[], timeoutMs?: number, parse?: 'number'|'json'|'exit'|'text',
+ *   minIntervalMs?: number}>}} exec  The commands the `exec` driver may run (local only: the platform can
+ *   only name them). Refused when this file is writable by others (src/drivers/exec.js).
+ * @property {{socketPath?: string, host?: string}} docker  Where the `docker` driver reaches the Docker
+ *   Engine API (local only). Unset: /var/run/docker.sock (//./pipe/docker_engine on Windows).
  * @property {{level: LogLevel, format: 'auto'|'text'|'json'}} log
  * @property {string} createdAt  ISO timestamp.
  */
