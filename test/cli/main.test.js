@@ -68,6 +68,25 @@ test('the sgw alias: same entry file, and help names the program it was started 
   assert.match(io.out(), /Usage: synacl-gateway <command>/);
 });
 
+test('SYNACL_GATEWAY_ARGV0 (the installer\'s wrappers) names the program when it is exactly sgw or synacl-gateway', (t) => {
+  const entry = '/home/u/.local/lib/synacl-gateway/lib/bin/synacl-gateway.js';
+  assert.equal(programName(entry, { SYNACL_GATEWAY_ARGV0: 'sgw' }), 'sgw');
+  assert.equal(programName('/usr/local/bin/sgw', { SYNACL_GATEWAY_ARGV0: 'synacl-gateway' }), 'synacl-gateway', 'the env var wins over the path');
+  for (const other of ['SGW', 'sgw ', '/usr/local/bin/sgw', 'rm -rf /', '', undefined]) {
+    assert.equal(programName(entry, { SYNACL_GATEWAY_ARGV0: other }), 'synacl-gateway', `ignored: ${JSON.stringify(other)}`);
+    assert.equal(programName('/usr/local/bin/sgw', { SYNACL_GATEWAY_ARGV0: other }), 'sgw', `falls back to the path: ${JSON.stringify(other)}`);
+  }
+
+  // The real bin, started by its own path the way a wrapper does.
+  const env = { ...process.env, SYNACL_GATEWAY_HOME: tmpHome(t), SYNACL_GATEWAY_ARGV0: 'sgw' };
+  let r = spawnSync(process.execPath, [BIN, 'help'], { env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Usage: sgw <command>/);
+  r = spawnSync(process.execPath, [BIN, 'help'], { env: { ...env, SYNACL_GATEWAY_ARGV0: 'evil' }, encoding: 'utf8' });
+  assert.match(r.stdout, /Usage: synacl-gateway <command>/);
+  assert.doesNotMatch(r.stdout, /evil/);
+});
+
 test('the real bin started through an sgw link says sgw', { skip: process.platform === 'win32' && 'symlinks', timeout: 30000 }, (t) => {
   const dir = tmpHome(t);
   const link = join(dir, 'sgw');

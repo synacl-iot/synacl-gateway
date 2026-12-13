@@ -53,11 +53,18 @@ Source:   https://github.com/synacl-iot/synacl-gateway
 
 export const USAGE = usage();
 
+const PROG_NAMES = ['sgw', 'synacl-gateway'];
+
 /**
- * `sgw` when started through the `sgw` alias (its bin link is argv[1]), else `synacl-gateway`.
- * Only these two names are ever printed: argv[1] is a path and may say anything.
+ * The name the CLI was started as: `SYNACL_GATEWAY_ARGV0` when it is exactly one of the two
+ * names (the installer's sh wrappers set it, since they start the entry file by its own path),
+ * else `sgw` when argv[1] is the `sgw` bin link, else `synacl-gateway`. Only these two names
+ * are ever printed: argv[1] is a path and the environment may say anything.
+ * @param {string} [argv1]
+ * @param {Object<string, string|undefined>} [env]
  */
-export function programName(argv1) {
+export function programName(argv1, env = {}) {
+  if (PROG_NAMES.includes(env.SYNACL_GATEWAY_ARGV0)) return env.SYNACL_GATEWAY_ARGV0;
   const name = basename(String(argv1 ?? '')).replace(/\.(c?m?js|cmd|ps1|exe)$/i, '').toLowerCase();
   return name === 'sgw' ? 'sgw' : 'synacl-gateway';
 }
@@ -145,7 +152,7 @@ export async function cli() {
     stdin: process.stdin,
     env,
     home: resolveHome(env),
-    prog: programName(process.argv[1]),
+    prog: programName(process.argv[1], env),
     // For `wrap`'s tee of a child's output: byte for byte, so not through the redaction net.
     rawStdout: process.stdout,
     rawStderr: process.stderr,
