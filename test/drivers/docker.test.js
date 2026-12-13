@@ -11,6 +11,7 @@ import {
   DOCKER_REASONS, createDockerDriver, cpuPercent, dockerDriver, dockerGet, dockerPathAllowed, dockerTarget, pickStats, pingDocker,
 } from '../../src/drivers/docker.js';
 import { assertDriver } from '../../src/conformance/driver-harness.js';
+import { createDriverRegistry } from '../../src/drivers/index.js';
 import { createCaptureLog, createFakeClock, makeCtx, makeDevice, realClock } from '../_support/drivers/helpers.js';
 
 const posix = process.platform !== 'win32';
@@ -126,9 +127,14 @@ test('dockerGet refuses anything off the allowlist before connecting, and only e
   assert.ok(engine.requests.every((r) => r.startsWith('GET ')));
 });
 
-test('where the engine is: config.json only, with a platform default', () => {
-  assert.deepEqual(dockerTarget(undefined, 'linux').target, { socketPath: '/var/run/docker.sock', label: '/var/run/docker.sock' });
-  assert.equal(dockerTarget({}, 'win32').target.socketPath, '//./pipe/docker_engine');
+test('where the engine is: config.json only, and no default — unset means switched off', () => {
+  for (const off of [undefined, {}, { socketPath: '' }, { host: null }]) {
+    const r = dockerTarget(off, 'linux');
+    assert.equal(r.target, undefined);
+    assert.equal(r.off, true);
+    assert.match(r.error, /not switched on in config\.json: set "docker\.socketPath" \(usually \/var\/run\/docker\.sock\) or "docker\.host"/);
+  }
+  assert.match(dockerTarget({}, 'win32').error, /usually \/\/\.\/pipe\/docker_engine/);
   assert.deepEqual(dockerTarget({ socketPath: '/run/user/1000/docker.sock' }, 'linux').target.socketPath, '/run/user/1000/docker.sock');
   assert.deepEqual(dockerTarget({ host: 'http://127.0.0.1:2375' }).target, { host: '127.0.0.1', port: 2375, label: '127.0.0.1:2375' });
   assert.deepEqual(dockerTarget({ host: 'tcp://docker-proxy:2375' }).target, { host: 'docker-proxy', port: 2375, label: 'docker-proxy:2375' });
@@ -319,12 +325,50 @@ test('over TCP to a "host" (e.g. a socket proxy)', async () => {
   }
 });
 
+test('switched off (no socketPath/host): not listed, but a device configured earlier reads docker/no_socket', async () => {
+  for (const docker of [{}, undefined]) {
+    const log = createCaptureLog();
+    const r = await createDriverRegistry({ config: { gateway: 'gw-test-1', docker }, home: dir, log, clock: realClock });
+    assert.ok(!r.protocols().includes('docker'));
+    assert.equal(log.lines.filter((l) => l.level !== 'debug').length, 0, 'switched off is not a problem');
+    const inst = r.forProtocol('docker');
+    const n = engine.requests.length;
+    const h = await inst.open(makeDevice({ protocol: 'docker', conn: { container: 'web' } }));
+    const res = await inst.read(h, tags('running'), { reason: 'interval', signal: new AbortController().signal });
+    assert.deepEqual(res, { values: {}, errors: { running: 'docker/no_socket' }, reachable: false, reason: 'docker/no_socket' });
+    assert.equal(engine.requests.length, n, 'nothing is sent anywhere, the default socket included');
+    assert.equal(log.lines.filter((l) => /not switched on in config\.json/.test(l.msg)).length, 1, 'said once, for the device');
+  }
+});
+
+test('switched on: listed when socketPath or host is usable; an invalid section is logged once and not listed', async () => {
+  const on = async (docker) => {
+    const log = createCaptureLog();
+    const r = await createDriverRegistry({ config: { gateway: 'gw-test-1', docker }, home: dir, log, clock: realClock });
+    return { r, log };
+  };
+  const a = await on({ socketPath: sock() });
+  assert.ok(a.r.protocols().includes('docker'));
+  assert.match(a.log.text(), /docker: reading the Docker engine at .*d\.sock/);
+  const inst = a.r.forProtocol('docker');
+  const h = await inst.open(makeDevice({ protocol: 'docker', conn: { container: 'web' } }));
+  assert.deepEqual((await inst.read(h, tags('running'), { reason: 'interval', signal: new AbortController().signal })).values, { running: 1 });
+  assert.ok((await on({ host: 'http://127.0.0.1:2375' })).r.protocols().includes('docker'));
+  const bad = await on({ host: 'https://h:2376' });
+  assert.ok(!bad.r.protocols().includes('docker'));
+  bad.r.forProtocol('docker');
+  assert.equal(bad.log.lines.filter((l) => l.level === 'error' && /TLS to the engine is not supported/.test(l.msg)).length, 1, 'logged at start, not again on create');
+});
+
 test('pingDocker for diagnostics', async () => {
   assert.deepEqual(await pingDocker({ socketPath: sock() }), { ok: true, target: sock() });
   const no = await pingDocker({ socketPath: join(dir, 'none.sock') });
   assert.equal(no.ok, false);
   assert.equal(no.reason, 'docker/no_socket');
   assert.equal((await pingDocker({ host: 'ftp://x' })).reason, 'docker/no_socket');
+  const off = await pingDocker({});
+  assert.equal(off.reason, 'docker/no_socket');
+  assert.match(off.message, /not switched on/);
 });
 
 test('cpuPercent and pickStats follow the docker CLI', () => {
@@ -344,4 +388,5 @@ test('honours the driver contract (synacl-gateway/testing): a container and the 
   await assertDriver(dockerDriver, { device: { conn: { container: 'web' }, tags: tags('running', 'health', 'cpu_pct', 'mem_used_pct') }, options: { socketPath: sock() } });
   await assertDriver(dockerDriver, { device: { conn: {}, tags: tags('containers.running', 'containers.unhealthy') }, options: { socketPath: sock() } });
   await assertDriver(dockerDriver, { device: { conn: { container: 'gone' }, tags: tags('running') }, options: { socketPath: join(dir, 'missing.sock') } });
+  await assertDriver(dockerDriver, { device: { conn: { container: 'web' }, tags: tags('running') }, options: {} });
 });

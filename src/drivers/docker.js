@@ -6,7 +6,10 @@
 //   container empty → containers.running · containers.stopped · containers.unhealthy
 // config.json: "docker": {"socketPath": "/var/run/docker.sock"}  or  {"host": "http://127.0.0.1:2375"}
 //
-// Access to the Docker socket is root-equivalent, so this driver is deliberately narrow: where the
+// Access to the Docker socket is root-equivalent, so this driver is OFF until config.json says
+// where the engine is: with neither key set there is no default socket, `docker` is left out of
+// the capability report, and a device configured earlier reads `docker/no_socket` — being in the
+// `docker` group alone never lets the platform read containers. It is deliberately narrow: where the
 // engine is comes only from config.json (never from a pushed configuration); every request goes
 // through ONE function that sends a GET and refuses any path that is not on the allowlist below;
 // the container name is checked against a strict pattern before it is placed in a path; and of
@@ -35,7 +38,11 @@ export const DOCKER_REASONS = Object.freeze({
   apiError: 'docker/api_error',
 });
 export const DOCKER_LIMITS = Object.freeze({ requestTimeoutMs: 5000, maxBodyBytes: 4 * 1024 * 1024 });
-export const DEFAULT_DOCKER_SOCKET = Object.freeze({ posix: '/var/run/docker.sock', win32: '//./pipe/docker_engine' });
+/** Where the engine usually listens — for messages and docs only: nothing is used unless configured. */
+export const SUGGESTED_DOCKER_SOCKET = Object.freeze({ posix: '/var/run/docker.sock', win32: '//./pipe/docker_engine' });
+
+/** The checked section, handed from `fromConfig` to `create` (module-private). */
+const CHECKED = Symbol('docker: checked section');
 
 const R = DOCKER_REASONS;
 const STATS_METRICS = new Set(['cpu_pct', 'mem_used_pct', 'mem_bytes']);
@@ -59,10 +66,11 @@ export function dockerPathAllowed(path) {
 const fail = (reason, message, cause) => new DriverError(message, { reason, code: reason, cause });
 
 /**
- * Where the engine is, from config.json's `docker` section; the platform default when unset.
+ * Where the engine is, from config.json's `docker` section. Neither `socketPath` nor `host` set
+ * means Docker is switched off (`off: true`): there is no implicit default.
  * @param {Object} [options]
- * @param {string} [platform]
- * @returns {{target?: DockerTarget, error?: string, notes: string[]}}
+ * @param {string} [platform]  Only shapes the hint in the "switched off" message.
+ * @returns {{target?: DockerTarget, error?: string, off?: true, notes: string[]}}
  */
 export function dockerTarget(options, platform = process.platform) {
   const notes = [];
@@ -92,8 +100,22 @@ export function dockerTarget(options, platform = process.platform) {
     const hostname = url.hostname.replace(/^\[|\]$/g, '');
     return { target: { host: hostname, port, label: `${url.hostname}:${port}` }, notes };
   }
-  const socket = platform === 'win32' ? DEFAULT_DOCKER_SOCKET.win32 : DEFAULT_DOCKER_SOCKET.posix;
-  return { target: { socketPath: socket, label: socket }, notes };
+  const hint = platform === 'win32' ? SUGGESTED_DOCKER_SOCKET.win32 : SUGGESTED_DOCKER_SOCKET.posix;
+  return { off: true, error: `Docker is not switched on in config.json: set "docker.socketPath" (usually ${hint}) or "docker.host"`, notes };
+}
+
+/**
+ * dockerTarget, with what is wrong logged — once, at gateway start when the registry calls it,
+ * else when the driver is created. Switched off is not a problem and logs nothing.
+ * @param {Object} options
+ * @param {{log?: import('../core/types.js').Logger, platform?: string}} [deps]
+ */
+function checkDockerSection(options, { log, platform } = {}) {
+  const resolved = dockerTarget(options, platform);
+  for (const n of resolved.notes) log?.warn(`docker: ${n}`);
+  if (resolved.target) log?.info(`docker: reading the Docker engine at ${resolved.target.label}`);
+  else if (!resolved.off) log?.error(`docker: ${resolved.error} — Docker devices report ${R.noSocket} until it is fixed`);
+  return resolved;
 }
 
 function mapSocketError(err, target) {
@@ -291,15 +313,24 @@ export function createDockerDriver({ request = http.request, platform = process.
     protocols: ['docker'],
     capabilities: {},
 
+    /**
+     * Called by the driver registry at gateway start (built-ins only): `docker` is listed in the
+     * capability report only when config.json sets a usable `socketPath` or `host`.
+     * @param {Object} options  The `docker` section.
+     * @param {{log?: import('../core/types.js').Logger}} [opts]
+     */
+    fromConfig(options, { log } = {}) {
+      const resolved = checkDockerSection(options, { log, platform });
+      return { advertise: Boolean(resolved.target), capabilities: {}, options: { ...options, [CHECKED]: resolved } };
+    },
+
     /** @param {DriverContext} ctx */
     create(ctx) {
-      const resolved = dockerTarget(ctx.options, platform);
-      for (const note of resolved.notes) ctx.log.warn(`docker: ${note}`);
-      if (resolved.error) ctx.log.error(`docker: ${resolved.error} — Docker devices report ${R.noSocket} until it is fixed`);
+      const resolved = ctx.options?.[CHECKED] ?? checkDockerSection(ctx.options, { log: ctx.log, platform });
       const target = resolved.target ?? null;
       const get = (path, signal) => (target
         ? dockerGet(target, path, { signal, clock: ctx.clock, request })
-        : Promise.reject(fail(R.noSocket, 'no usable Docker engine address in config.json')));
+        : Promise.reject(fail(R.noSocket, /** @type {string} */ (resolved.error))));
 
       // Log on change only: once when a device starts failing, once when it reads again.
       const note = (h, reason, message) => {

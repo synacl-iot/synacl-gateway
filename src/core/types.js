@@ -109,7 +109,8 @@
  *   minIntervalMs?: number}>}} exec  The commands the `exec` driver may run (local only: the platform can
  *   only name them). Refused when this file is writable by others (src/drivers/exec.js).
  * @property {{socketPath?: string, host?: string}} docker  Where the `docker` driver reaches the Docker
- *   Engine API (local only). Unset: /var/run/docker.sock (//./pipe/docker_engine on Windows).
+ *   Engine API (local only). Neither set (init writes `{}`): the driver is off — not in the capability
+ *   report, Docker devices read `docker/no_socket`. There is no implicit default socket.
  * @property {{level: LogLevel, format: 'auto'|'text'|'json'}} log
  * @property {string} createdAt  ISO timestamp.
  */
