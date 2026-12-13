@@ -18,6 +18,7 @@ const COMMANDS = {
   service: './service.js',
   doctor: './doctor.js',
   conformance: './conformance.js',
+  upgrade: './upgrade.js',
 };
 
 export const USAGE = `synacl-gateway ${version} — the reference gateway for the Synacl IoT platform
