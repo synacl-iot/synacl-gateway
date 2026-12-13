@@ -12,6 +12,7 @@ import { version } from '../index.js';
 
 const COMMANDS = {
   init: './init.js',
+  login: './login.js',
   run: './run.js',
   status: './status.js',
   metrics: './metrics.js',
@@ -29,18 +30,20 @@ Usage: ${prog} <command> [options]
 
 Commands:
   init          save the settings from Gateways → Connection Info and check them
+  login         connect this machine to your account with a code you approve in the app
   run           run the gateway in the foreground
   status        show what the gateway is doing (also when it is stopped)
   metrics       show the host metrics this machine would publish
   service       install or remove the systemd service (Linux)
   doctor        look for problems on this machine, the broker and the platform
   conformance   run the protocol conformance suite (--offline)
-  wrap          run a job and report it to a heartbeat monitor: ${prog} wrap --key <key> -- <command>
+  wrap          run a job and report its exit code to a heartbeat monitor
   help [cmd]    show help for a command
   --version     print the version
 
 Environment:
   SYNACL_GATEWAY_HOME   where config.json and state live (default ~/.synacl-gateway)
+  SYNACL_API            the platform API for login (default https://api.synacl.com)
   SYNACL_PING_KEY       the monitor key for wrap, when --key is not given
 
 Protocol: https://synacl.com/protocol/
