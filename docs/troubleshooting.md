@@ -81,8 +81,13 @@ If a gateway is already running with these settings, `init` skips the check and 
 | `the code expired before it was approved; nothing was saved` (exit `1`) | A code is valid for 10 minutes. Run `login` again for a new one. |
 | `lost the connection to the platform (…); nothing was saved` (exit `3`) | The platform could not be reached until the code expired. |
 | `cancelled; nothing was saved` (exit `130`) | Ctrl-C while waiting. The code simply expires. |
+| `the platform at <url> answered with a redirect, which login does not follow …` (exit `1`) | The pairing and status requests are never redirected (a redirect would send the login request to another address). `--api` / `SYNACL_API` must be the platform API itself, e.g. `https://api.synacl.com`, not an address that forwards to it. |
+| `… its link page is not a plain https:// address` (exit `1`) | The platform's link page must be `https://` (`http://` only when it and the API are both on the local network), without a user name in it. |
+| `warning: the link page below is on <host>, not under <domain> like the platform at <host> …` | The link page is on another domain than the API. Enter the code there only if you expected that address. |
+| `the platform's answer names a broker without TLS …` (exit `1`) | The approved answer gave an `mqtt://` or `ws://` broker, which would carry the gateway's password in clear text. Accepted only when the broker and the API are both local. Nothing was saved; delete the gateway the approval created. |
+| `the platform at <host> answered with broker <host> …, not under <domain>; a login does not save other hosts without being told to` (exit `1`) | The broker or the api in the answer is on another domain than the `--api` address. "Domain" is the last two labels of the name (`api.synacl.com` → `synacl.com`); IP addresses count as themselves, and two local addresses (LAN, `localhost`, `.local`, …) always match. Nothing was saved; delete the gateway the approval created. If the hosts are right — a self-hosted platform spread over several domains — run `login --allow-other-hosts`. |
 
-After the approval `login` is `init`: the same file, the same warnings and the same connection check (exit `3`, see above; the settings stay saved — check again with `doctor` rather than running `login` again, which would create another gateway).
+After the approval `login` prints which workspace and owner the machine was linked to (`Linked to: workspace … owner …`; `Linked to an account on <api host>` from a server that does not say). **If that is not your account**, someone else approved your code: run `login --force` (or delete `config.json`) and tell the person who approved it. Then `login` is `init`: the same file, the same warnings and the same connection check (exit `3`, see above; the settings stay saved — check again with `doctor` rather than running `login` again, which would create another gateway).
 
 ## `wrap` messages
 

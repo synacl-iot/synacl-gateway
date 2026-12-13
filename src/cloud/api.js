@@ -39,7 +39,12 @@ export function createCloudApi({ base, fetch: fetchImpl = globalThis.fetch, time
   const root = String(base).replace(/\/+$/, '');
   let token = null;
 
-  async function call(method, path, { body, auth = true, query } = {}) {
+  /**
+   * @param {{body?: unknown, auth?: boolean, query?: Object, redirect?: 'follow'|'error'}} [opts]
+   *   `redirect: 'error'` for a request whose body must reach this server and no other: a 307/308
+   *   would re-send it (the pairing device code, a password) to wherever the answer points.
+   */
+  async function call(method, path, { body, auth = true, query, redirect = 'follow' } = {}) {
     const url = new URL(root + path);
     for (const [k, v] of Object.entries(query || {})) if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
     const headers = { accept: 'application/json', 'user-agent': userAgent };
@@ -54,10 +59,14 @@ export function createCloudApi({ base, fetch: fetchImpl = globalThis.fetch, time
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(Object.assign(new Error('timeout'), { name: 'TimeoutError' })), timeoutMs);
     try {
-      res = await fetchImpl(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: ctl.signal, redirect: 'follow' });
+      res = await fetchImpl(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: ctl.signal, redirect });
     } catch (err) {
-      const code = err && (err.name === 'TimeoutError' || err.name === 'AbortError') ? 'ETIMEDOUT' : (err && err.cause && err.cause.code) || 'ENETWORK';
-      throw new ApiError(`${method} ${path}: ${code === 'ETIMEDOUT' ? `no answer within ${Math.round(timeoutMs / 1000)} s` : `request failed (${code})`}`, { code, path });
+      const redirected = redirect === 'error' && /redirect/i.test(String(err?.cause?.message ?? err?.message ?? ''));
+      const code = err && (err.name === 'TimeoutError' || err.name === 'AbortError') ? 'ETIMEDOUT'
+        : redirected ? 'EREDIRECT' : (err && err.cause && err.cause.code) || 'ENETWORK';
+      const why = code === 'ETIMEDOUT' ? `no answer within ${Math.round(timeoutMs / 1000)} s`
+        : code === 'EREDIRECT' ? 'the server answered with a redirect, which this request does not follow' : `request failed (${code})`;
+      throw new ApiError(`${method} ${path}: ${why}`, { code, path });
     } finally {
       clearTimeout(timer);
     }
@@ -84,7 +93,7 @@ export function createCloudApi({ base, fetch: fetchImpl = globalThis.fetch, time
      * @returns {Promise<{tenant: string|null, userId: string|null}>}
      */
     async login(email, password) {
-      const data = await call('POST', '/auth/login', { body: { email, password }, auth: false });
+      const data = await call('POST', '/auth/login', { body: { email, password }, auth: false, redirect: 'error' });
       const access = data && data.tokens && data.tokens.access;
       if (!access) throw new ApiError('POST /auth/login: no access token in the answer', { code: 'EPROTO' });
       token = access;
@@ -102,26 +111,28 @@ export function createCloudApi({ base, fetch: fetchImpl = globalThis.fetch, time
       return Array.isArray(data && data.gateways) ? data.gateways : [];
     },
 
-    /** GET /platform/status?sid=… (public) → {version, maintenance, features: {key: {enabled}}}. */
+    /** GET /platform/status?sid=… (public) → {version, maintenance, features: {key: {enabled}}}. Redirects are not followed. */
     async platformStatus(sid) {
-      return call('GET', '/platform/status', { auth: false, query: { sid } });
+      return call('GET', '/platform/status', { auth: false, query: { sid }, redirect: 'error' });
     },
 
     /**
      * POST /pair/start (public; 404 while terminal login is off) → {device_code, user_code,
      * verification_uri, expires_in, interval}. The device code is a credential: never print it.
+     * Redirects are not followed (nor on pairPoll): a 307 would re-post to wherever it points.
      */
     async pairStart(reported) {
-      return call('POST', '/pair/start', { body: reported, auth: false });
+      return call('POST', '/pair/start', { body: reported, auth: false, redirect: 'error' });
     },
 
     /**
      * POST /pair/poll → {status: 'pending'|'denied'|'expired'} or, once, {status: 'approved',
-     * broker, tenant, gateway, username, password, api, name}; 429 (ApiError code 'slow_down')
-     * when polled faster than the interval. The code travels in the body, never the path.
+     * broker, tenant, gateway, username, password, api, name, workspace?, owner?}; 429 (ApiError
+     * code 'slow_down') when polled faster than the interval. The code travels in the body, never
+     * the path.
      */
     async pairPoll(deviceCode) {
-      return call('POST', '/pair/poll', { body: { device_code: deviceCode }, auth: false });
+      return call('POST', '/pair/poll', { body: { device_code: deviceCode }, auth: false, redirect: 'error' });
     },
 
     /** GET /devices/user/:tenant?kind=device → the account's devices (records include `conn`: whitelist!). */
