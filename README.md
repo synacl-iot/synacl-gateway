@@ -140,7 +140,7 @@ The threat model, where every secret lives and how to report a vulnerability: [d
 
 ## Contributing
 
-Bug reports and pull requests are welcome. Development needs Node 22: `npm ci`, `npm test` (496 tests, about 40 s), `npm run conformance`. The protocol under `protocol/v1/` is vendored from [synacl.com/protocol](https://synacl.com/protocol/) and changes only through `npm run schemas:sync`. See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Bug reports and pull requests are welcome. Development needs Node 22: `npm ci`, `npm test` (497 tests, about 40 s), `npm run conformance`. The protocol under `protocol/v1/` is vendored from [synacl.com/protocol](https://synacl.com/protocol/) and changes only through `npm run schemas:sync`. See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## License
 
