@@ -43,7 +43,7 @@ Called once, the first time a device of one of the driver's protocols is configu
 | `gatewayId` | The gateway id from `config.json`. |
 | `dataDir` | A private writable directory for this driver: `$SYNACL_GATEWAY_HOME/driver-data/<name>` (mode 0700). |
 | `signal` | An `AbortSignal` that is aborted when the gateway shuts down or restarts. Release long-lived resources (a pooled connection) on it. |
-| `options` | Operator settings for this driver: the `driverOptions.<name>` object from `config.json` (built-ins get their `host` / `bridge` section instead). `{}` when unset. |
+| `options` | Operator settings for this driver: the `driverOptions.<name>` object from `config.json` (built-ins get their `host` / `bridge` / `exec` / `docker` section instead). `{}` when unset. |
 
 ## The device
 

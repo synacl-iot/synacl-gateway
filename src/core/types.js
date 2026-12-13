@@ -99,7 +99,7 @@
  * @property {string[]} drivers  Extra driver packages (npm names or absolute paths).
  * @property {string|null} driverDir  Where extra drivers are installed (default `$HOME/.synacl-gateway/drivers`).
  * @property {Object<string, Object>} [driverOptions]  Per third-party driver options, keyed by driver
- *   name (`ctx.options` for that driver). Built-ins read `host` / `bridge` below instead.
+ *   name (`ctx.options` for that driver). Built-ins read `host` / `bridge` / `exec` / `docker` below instead.
  * @property {number|null} configCap  Opt-in chunked config pull (bytes per MQTT message). null = off.
  * @property {number} minIntervalMs  Floor for every device interval (default 1000, never below 250).
  * @property {{maxBytes: number, maxAgeHours: number, batchIntervalMs: number}} backfill

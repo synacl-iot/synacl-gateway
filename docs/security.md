@@ -22,7 +22,7 @@ All under `$SYNACL_GATEWAY_HOME` (`~/.synacl-gateway`, mode `0700`; `/data` in t
 
 | File | Contains | Mode |
 |---|---|---|
-| `config.json` | the broker password, and `tls.caFile` if set | `0600`, written atomically (temp file + rename) so it is never half-written or briefly world-readable |
+| `config.json` | the broker password, `tls.caFile` if set, and the commands `exec` may run | `0600`, written atomically (temp file + rename) so it is never half-written or briefly world-readable; `exec` refuses its commands if others can write it |
 | `state/<gateway>-<hash>/config.raw` | the device configuration exactly as the platform sent it — including each **Local MQTT bridge** device's broker username and password, and anything else a device's connection settings hold | `0600`, directory `0700` |
 | `state/<gateway>-<hash>/backfill/*.jsonl` | buffered readings (device id, timestamp, values) | `0600` |
 | `state/<gateway>-<hash>/runtime.json`, `overrides.json`, `seq.json`, `run.lock` | operational state; no credentials | `0600` |
@@ -44,7 +44,7 @@ The CLI wraps its own stdout and stderr in the same way for the `--pass` value a
 
 ## The network
 
-- The gateway **opens no listening port**. It connects out: to the broker, to the local brokers and Modbus devices you configure, and with an HTTPS `HEAD` to the platform API (`api.synacl.com`) at start-up and every six hours to check the clock. `doctor` additionally calls the platform's REST API with your sign-in.
+- The gateway **opens no listening port**. It connects out: to the broker, to the local brokers and Modbus devices you configure, to the Docker engine when a Docker device is configured, and with an HTTPS `HEAD` to the platform API (`api.synacl.com`) at start-up and every six hours to check the clock. `doctor` additionally calls the platform's REST API with your sign-in.
 - **TLS to the broker is verified by default** against the system's certificate store. `init --ca <file>` pins a private CA for a self-hosted broker; `--insecure-tls` turns verification off and warns loudly — anything on the path could then impersonate the broker and read the password. `mqtt://` to a host outside the local network sends the password in clear text; `init` warns.
 - **TLS to local brokers** (a bridge device on `mqtts://`) is verified too; `bridge.rejectUnauthorized: false` in `config.json` turns that off for the whole gateway.
 - **Modbus TCP has no security of its own.** Anyone on the LAN can read and write a Modbus device; the gateway does not change that. Put Modbus devices on a network segment you control.
@@ -53,6 +53,29 @@ The CLI wraps its own stdout and stderr in the same way for the `--pass` value a
 ## Commands from the platform
 
 The platform can command this gateway through its credential: read a tag now, pause or resume a device's reads, change its interval, write a Modbus coil or register, restart, reset its configuration, request a diagnostics snapshot or a five-minute live log tail, and switch simulation mode on. Anything it does not recognise is ignored. A retained command left on the broker is ignored (a retained `restart` would otherwise loop forever). Macros are refused (`this gateway does not run macros`) and a firmware update request is logged and ignored — updates come from npm. A Modbus write moves real equipment; the app controls who may send one.
+
+## Commands (`exec`)
+
+The `exec` driver runs **only commands defined in this machine's `config.json`**. The platform — and anyone holding the gateway's credential — can pick one of those commands by name and receive what it prints; nothing more. It is not a remote shell: nothing in a device configuration or a command from the platform reaches a command's program, arguments, environment, working directory or input, and no command can be added from the app.
+
+That moves the trust to the file: **whoever can write `config.json` decides what runs as the gateway's user.** The gateway therefore refuses the whole `exec` section — every exec tag reports `exec/config_insecure`, and the start-up log says why — when `config.json` is writable by its group or by every user, or is owned by a user other than the gateway's own (or root). `init` writes it with mode `0600`. On Windows the file's permissions are not checked; keep the gateway's home directory private to its user there.
+
+How a command runs: without a shell, from an absolute path; with only `PATH`, `HOME` and `LANG` in its environment (so the gateway password in `SYNACL_PASS` never reaches it); with standard input closed; with its output cut off at 64 KB and its error output discarded; at most once every 5 s however often the platform asks; and killed, together with everything it started, when it runs out of time. Its arguments and output are never written to the log, because log lines can be streamed to the platform (the live log tail). What a command prints on standard output is published — at most 256 characters as text — so do not point a command at a secret.
+
+A command has the gateway user's permissions. Under the systemd unit it also runs with `NoNewPrivileges`, so `sudo` and every other setuid program fail inside it, and with the system and home directories read-only (`ProtectSystem=strict`, `ProtectHome=read-only`) and a private `/tmp`. Give each command one narrow job — a small script you have read — rather than a general-purpose tool.
+
+## Docker (`docker`)
+
+**Access to the Docker socket is equivalent to root on the machine**: anything that can use it can start a privileged container that mounts the host's filesystem. Giving the socket to the gateway means trusting the gateway process — and every third-party driver it loads — with that.
+
+What the `docker` driver does with it: `GET` requests to four read-only paths (a container's state, its one-shot stats, the container list, `/_ping`), every other request refused before it is sent; a container name checked against a strict pattern before it is placed in a path; and of each answer only the state fields it publishes — never the container's environment (`Config.Env`), labels or mounts. The platform chooses which container is read, nothing else; where the engine is comes only from `config.json`. See [drivers](drivers.md#what-the-driver-asks-the-engine).
+
+That restraint is in the gateway's code, not in the socket. Two consequences:
+
+- **`:ro` on the socket mount does not make the API read-only.** `-v /var/run/docker.sock:/var/run/docker.sock:ro` only stops the socket file from being replaced; every request, including the ones that create and start containers, still goes through.
+- **The safer set-up is a socket proxy that forwards only reads** of containers (for example `tecnativa/docker-socket-proxy` with `CONTAINERS=1` and `POST=0`), on a network only the gateway can reach, with `docker.host` pointing at it. Then even a compromised gateway can read container state and nothing else. [docs/docker.md](docker.md#docker-devices-giving-the-container-the-socket) shows it in Compose.
+
+On a host, socket access usually means adding the gateway's user to the `docker` group; `NoNewPrivileges` in the systemd unit does not change what that group allows.
 
 ## Drivers are code
 

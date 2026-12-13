@@ -102,6 +102,52 @@ Run `docker run --rm -v synacl:/data ghcr.io/synacl-iot/synacl-gateway metrics` 
 
 Modbus TCP devices and local MQTT brokers are reached by IP address from the default bridge network without extra flags. What does not work from a bridge network: `.local` names (mDNS is not available inside the container — use the IP address), and anything that has to see the connection come from the host's own address. `--network host` removes both limits and is the simplest choice on a dedicated machine.
 
+## Docker devices: giving the container the socket
+
+A **Docker** device ([drivers](drivers.md#docker-containers-docker)) reads container state from the Docker Engine API, so the gateway's container needs the engine's socket. **Whatever can use that socket is root on the host** — read [security](security.md#docker-docker) before choosing between the two set-ups below.
+
+**The socket itself.** Mount it, and give the image's `node` user (uid 1000, not root) the group that owns it on the host:
+
+```sh
+docker run -d --init --restart unless-stopped -v synacl:/data \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  --group-add "$(stat -c %g /var/run/docker.sock)" \
+  --name synacl-gateway ghcr.io/synacl-iot/synacl-gateway
+```
+
+The default `docker.socketPath` is `/var/run/docker.sock`, so `config.json` needs no change. Without `--group-add` the reads fail with `docker/permission_denied`; without the mount, `docker/no_socket`. Adding `:ro` to the mount changes nothing about what the API allows — it only stops the socket file from being replaced.
+
+**A read-only proxy (safer).** Let a socket proxy hold the socket and forward only reads of containers, on a network that only the gateway shares with it:
+
+```yaml
+services:
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1     # GET /containers/… — what the driver reads
+      POST: 0           # no request that changes anything
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [dockerapi]
+  gateway:
+    image: ghcr.io/synacl-iot/synacl-gateway:0.2
+    init: true
+    restart: unless-stopped
+    volumes:
+      - synacl-data:/data
+    networks: [default, dockerapi]
+networks:
+  dockerapi:
+    internal: true
+volumes:
+  synacl-data:
+```
+
+and in `/data/config.json`: `"docker": { "host": "http://docker-proxy:2375" }`, then `docker compose restart gateway`. Even a compromised gateway can then only read container state.
+
+**Commands (`exec`) in the container** run inside the gateway's container: they see its filesystem and its tools (the image is Alpine with Node.js), not the host's. `config.json` in the volume is `0600` and owned by `node`; a bind-mounted file that the group or everyone can write makes the gateway refuse every command (`exec/config_insecure`).
+
 ## Updating
 
 ```sh
