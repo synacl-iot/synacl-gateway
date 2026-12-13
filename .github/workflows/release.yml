@@ -1,6 +1,7 @@
 # Tag vX.Y.Z (or vX.Y.Z-rc.N) → tests → npm (trusted publishing, provenance) + ghcr image
-# (amd64 + arm64, provenance + SBOM) + self-contained builds for install.sh (provenance) →
-# GitHub release with the CHANGELOG section, the builds, SHA256SUMS and install.sh.
+# (amd64 + arm64, provenance + SBOM) + self-contained builds for install.sh (provenance), then
+# their install smoke test in a job without those permissions → GitHub release with the
+# CHANGELOG section, the builds, SHA256SUMS and install.sh.
 # A version with a "-" is a pre-release: npm dist-tag `next`, no `latest` image tag.
 name: release
 
@@ -124,7 +125,9 @@ jobs:
           sbom: true
 
   # Self-contained builds for install.sh (no Node.js on the machine): the pinned official
-  # Node.js + this package, every target, smoke-tested on linux-x64, with build provenance.
+  # Node.js + this package, every target, with build provenance. Nothing else runs here: this
+  # job holds id-token/attestations, so the smoke test (a container image and its apt) has its
+  # own job below.
   binaries:
     needs: verify
     runs-on: ubuntu-latest
@@ -143,19 +146,9 @@ jobs:
       - name: Build every target
         run: node scripts/build-dist.js
       - name: Check the build
-        env:
-          VERSION: ${{ needs.verify.outputs.version }}
         run: |
           shellcheck -s sh dist/install.sh
           (cd dist && sha256sum -c SHA256SUMS)
-          python3 -m http.server 8000 --bind 127.0.0.1 --directory dist >/dev/null 2>&1 &
-          for _ in 1 2 3 4 5 6 7 8 9 10; do curl -fsS -o /dev/null http://127.0.0.1:8000/SHA256SUMS && break; sleep 1; done
-          docker run --rm --network host -e SGW_DOWNLOAD_BASE=http://127.0.0.1:8000 \
-            -v "$PWD/scripts/dist-smoke.sh:/dist-smoke.sh:ro" debian:12-slim sh -euc '
-              apt-get update -qq
-              apt-get install -y -qq --no-install-recommends curl >/dev/null
-              sh /dist-smoke.sh "$1"
-            ' sh "$VERSION"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/SHA256SUMS
@@ -170,8 +163,42 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  # The linux-x64 build installed by its install.sh into a container with no Node.js
+  # (scripts/dist-smoke.sh), from the uploaded artifact. No id-token, no attestations, no
+  # environment: the image and the packages apt fetches inside it run with nothing to misuse.
+  # The image is pinned by digest (the multi-arch index of debian:12-slim, looked up
+  # 2026-12-13; Dependabot does not see images in workflow files — refresh it by hand with
+  # `docker buildx imagetools inspect debian:12-slim`).
+  binaries-smoke:
+    needs: [verify, binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries
+          path: dist
+      - name: Install with install.sh in debian:12-slim (no Node.js) and run it
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS)
+          python3 -m http.server 8000 --bind 127.0.0.1 --directory dist >/dev/null 2>&1 &
+          for _ in 1 2 3 4 5 6 7 8 9 10; do curl -fsS -o /dev/null http://127.0.0.1:8000/SHA256SUMS && break; sleep 1; done
+          docker run --rm --network host -e SGW_DOWNLOAD_BASE=http://127.0.0.1:8000 \
+            -v "$PWD/scripts/dist-smoke.sh:/dist-smoke.sh:ro" \
+            debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sh -euc '
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends curl >/dev/null
+              sh /dist-smoke.sh "$1"
+            ' sh "$VERSION"
+
   github-release:
-    needs: [verify, npm, docker, binaries]
+    needs: [verify, npm, docker, binaries, binaries-smoke]
     runs-on: ubuntu-latest
     permissions:
       contents: write

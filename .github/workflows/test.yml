@@ -82,7 +82,8 @@ jobs:
   # The self-contained build (Node.js bundled) for linux-x64, installed by install.sh from a
   # local file server into debian:12-slim, which has no Node.js: what `curl … | sh` does on a
   # fresh machine, then the installed sgw, a second run, a damaged download, a per-user
-  # install, uninstall and purge (scripts/dist-smoke.sh).
+  # install, uninstall and purge (scripts/dist-smoke.sh). The image is pinned by digest, as in
+  # release.yml's binaries-smoke (debian:12-slim, looked up 2026-12-13; refresh both together).
   dist-smoke:
     runs-on: ubuntu-latest
     steps:
@@ -100,7 +101,8 @@ jobs:
           for _ in 1 2 3 4 5 6 7 8 9 10; do curl -fsS -o /dev/null http://127.0.0.1:8000/SHA256SUMS && break; sleep 1; done
           version=$(node -p "require('./package.json').version")
           docker run --rm --network host -e SGW_DOWNLOAD_BASE=http://127.0.0.1:8000 \
-            -v "$PWD/scripts/dist-smoke.sh:/dist-smoke.sh:ro" debian:12-slim sh -euc '
+            -v "$PWD/scripts/dist-smoke.sh:/dist-smoke.sh:ro" \
+            debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sh -euc '
               apt-get update -qq
               apt-get install -y -qq --no-install-recommends curl >/dev/null
               sh /dist-smoke.sh "$1"
