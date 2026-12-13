@@ -34,8 +34,9 @@ Options:
   --dry-run   print the commands instead of running them
   -h, --help  show this help
 
-Install synacl-gateway first (npm i -g synacl-gateway) and run "synacl-gateway init" as the
-user the service should run as. Logs: journalctl -u synacl-gateway -f
+Install synacl-gateway first (curl -fsSL https://synacl.com/install | sh, or npm i -g
+synacl-gateway) and run "synacl-gateway init" as the user the service should run as.
+Logs: journalctl -u synacl-gateway -f
 `;
 
 /**
@@ -120,7 +121,7 @@ export function createServiceCommand(deps = {}) {
     for (const w of versionManagerWarnings(env.execPath)) out.warn(w);
     if (isNpxPath(env.script)) {
       out.error('synacl-gateway is running from the npx cache, which npm cleans up — a service pointing there would break.',
-        'Install it first: npm i -g synacl-gateway, then run: synacl-gateway service install');
+        'Install it first (curl -fsSL https://synacl.com/install | sh, or npm i -g synacl-gateway), then run: synacl-gateway service install');
       return EXIT.USAGE;
     }
     if (!userUnit && env.user === 'root') out.warn('the service will run as root; running it as a normal user is safer (run this command as that user, with sudo if needed).');

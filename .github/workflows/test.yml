@@ -78,3 +78,30 @@ jobs:
             synacl-gateway --version
             synacl-gateway conformance --offline
           '
+
+  # The self-contained build (Node.js bundled) for linux-x64, installed by install.sh from a
+  # local file server into debian:12-slim, which has no Node.js: what `curl … | sh` does on a
+  # fresh machine, then the installed sgw, a second run, a damaged download, a per-user
+  # install, uninstall and purge (scripts/dist-smoke.sh).
+  dist-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+      - run: node scripts/build-dist.js --target linux-x64
+      - run: shellcheck -s sh packaging/install.sh packaging/launcher.sh scripts/dist-smoke.sh dist/install.sh
+      - name: Install with install.sh in debian:12-slim (no Node.js) and run it
+        run: |
+          python3 -m http.server 8000 --bind 127.0.0.1 --directory dist >/dev/null 2>&1 &
+          for _ in 1 2 3 4 5 6 7 8 9 10; do curl -fsS -o /dev/null http://127.0.0.1:8000/SHA256SUMS && break; sleep 1; done
+          version=$(node -p "require('./package.json').version")
+          docker run --rm --network host -e SGW_DOWNLOAD_BASE=http://127.0.0.1:8000 \
+            -v "$PWD/scripts/dist-smoke.sh:/dist-smoke.sh:ro" debian:12-slim sh -euc '
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends curl >/dev/null
+              sh /dist-smoke.sh "$1"
+            ' sh "$version"

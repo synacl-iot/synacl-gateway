@@ -20,6 +20,7 @@ const COMMANDS = {
   doctor: './doctor.js',
   conformance: './conformance.js',
   wrap: './wrap.js',
+  upgrade: './upgrade.js',
 };
 
 /** The top-level help, naming the program the way it was started (`sgw` or `synacl-gateway`). */
@@ -37,6 +38,7 @@ Commands:
   service       install or remove the systemd service (Linux)
   doctor        look for problems on this machine, the broker and the platform
   conformance   run the protocol conformance suite (--offline)
+  upgrade       print the command that updates this install
   wrap          run a job and report its exit code to a heartbeat monitor
   help [cmd]    show help for a command
   --version     print the version

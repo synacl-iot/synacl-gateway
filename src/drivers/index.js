@@ -12,11 +12,11 @@
 // that breaks one is rejected whole, live and in backfill), reasons are capped at 128
 // characters, and a throwing read/status/write becomes a failed result.
 
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, symlinkSync, unlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { isAbsolute, join, resolve as resolvePath } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { validateDriverDefinition } from './api.js';
 import { hostDriver } from './host.js';
 import { mqttBridgeDriver } from './mqtt-bridge.js';
@@ -135,7 +135,7 @@ export async function loadDriverPackage(spec, where) {
     // installed gateway is not visible from there: npm installs it as the driver's peer
     // dependency, unless peers were omitted.
     if (err?.code === 'ERR_MODULE_NOT_FOUND' && /synacl-gateway/.test(err.message)) {
-      throw new Error(`it imports synacl-gateway, which is not installed next to it (run: npm i --prefix ${where.driverDir} synacl-gateway)`, { cause: err });
+      throw new Error(`it imports synacl-gateway, which is not installed next to it (keep the driver under ${where.driverDir}, or run: npm i --prefix ${where.driverDir} synacl-gateway)`, { cause: err });
     }
     // Node before 22 reads a .js file as CommonJS unless its package says "type": "module".
     if (err instanceof SyntaxError && /\b(export|import)\b/.test(err.message) && file.endsWith('.js')) {
@@ -145,6 +145,32 @@ export async function loadDriverPackage(spec, where) {
   }
   const def = mod?.default ?? mod?.driver;
   return { def, file };
+}
+
+/**
+ * Makes `synacl-gateway/driver` importable for drivers kept in the drivers directory when
+ * nothing there provides it (a driver copied in by path, or installed with peers omitted, next
+ * to a gateway installed by install.sh or npm -g): links `<driverDir>/node_modules/synacl-gateway`
+ * to the running package. A real install or a working link is left alone; a link whose target
+ * has gone is replaced. Best effort: a failure only means the driver's own import error later.
+ * @param {string} driverDir
+ * @param {string} [packageRoot]
+ * @returns {{action: 'linked'|'present'|'skipped'|'failed', link: string, error?: string}}
+ */
+export function linkPackageIntoDriverDir(driverDir, packageRoot = fileURLToPath(new URL('../..', import.meta.url))) {
+  const link = join(driverDir, 'node_modules', 'synacl-gateway');
+  if (!existsSync(driverDir)) return { action: 'skipped', link };
+  let st = null;
+  try { st = lstatSync(link); } catch { /* missing */ }
+  if (st && !(st.isSymbolicLink() && !existsSync(link))) return { action: 'present', link };
+  try {
+    if (st) unlinkSync(link);
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(realpathSync(packageRoot), link, 'junction');
+    return { action: 'linked', link };
+  } catch (err) {
+    return { action: 'failed', link, error: err?.message ?? String(err) };
+  }
 }
 
 /** Category for a driver's log lines: Modbus drivers under `modbus`, everything else `sensors`. */
@@ -306,6 +332,11 @@ export async function createDriverRegistry({ config = {}, home, log, clock, sign
   };
 
   for (const def of builtins) register(def, 'builtin');
+  if (Array.isArray(config.drivers) && config.drivers.length) {
+    const r = linkPackageIntoDriverDir(driverDir);
+    if (r.action === 'linked') baseLog.debug(`linked ${r.link} to this synacl-gateway so drivers there can import synacl-gateway/driver`);
+    else if (r.action === 'failed') baseLog.debug(`could not link ${r.link} to this synacl-gateway: ${r.error}`);
+  }
   for (const spec of Array.isArray(config.drivers) ? config.drivers : []) {
     if (typeof spec !== 'string' || spec.trim() === '') {
       errors.push({ spec: String(spec), error: 'driver entries must be package names or paths' });
