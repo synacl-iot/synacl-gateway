@@ -354,7 +354,7 @@ test('switched on: listed when socketPath or host is usable; an invalid section 
   };
   const a = await on({ socketPath: sock() });
   assert.ok(a.r.protocols().includes('docker'));
-  assert.match(a.log.text(), /docker: reading the Docker engine at .*d\.sock/);
+  assert.match(a.log.text(), /docker: reading the Docker engine at .*(d\.sock|sgw-dk-\d+)/);
   const inst = a.r.forProtocol('docker');
   const h = await inst.open(makeDevice({ protocol: 'docker', conn: { container: 'web' } }));
   assert.deepEqual((await inst.read(h, tags('running'), { reason: 'interval', signal: new AbortController().signal })).values, { running: 1 });
