@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
 ### Added
 
 - Install without Node.js: `curl -fsSL https://synacl.com/install | sh` ([docs/install.md](docs/install.md)). Each GitHub release carries self-contained builds `sgw-<version>-<os>-<arch>.tar.gz` for `linux-x64`, `linux-arm64`, `linux-armv7l` (glibc 2.28 or newer), `darwin-arm64` and `darwin-x64` (macOS 13.5 or newer): the official Node.js binary, unmodified (24.24.0; 22.24.0 on `linux-armv7l`, where Node.js 24 has no build), the package as published with its production dependencies, and `sgw` / `synacl-gateway` launchers. Alongside them: `SHA256SUMS`, a build provenance attestation for every file (`gh attestation verify`), and `install.sh` with that release's checksums built in.
