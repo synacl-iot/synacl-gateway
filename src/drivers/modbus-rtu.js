@@ -134,8 +134,9 @@ export function createRtuBus({ path, name = '', showPath = false, timeoutMs = SE
   // Whatever the case, with or without Windows' \\.\ in front; and any other /dev/… name, since
   // the system may say the device a link points to.
   const bare = path.replace(/^\\\\\.\\/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pathRe = new RegExp(`(?:\\\\\\\\\\.\\\\)?${bare}`, 'gi');
-  const scrub = (text) => (local ? String(text) : String(text).replace(pathRe, where).replace(/\/dev\/[^\s,;:()'"]+/g, where));
+  // Whole names only: /dev/ttyUSB10 is not this port when the port is /dev/ttyUSB1.
+  const pathRe = new RegExp(`(?:\\\\\\\\\\.\\\\)?${bare}(?![\\w.+-])`, 'gi');
+  const scrub = (text) => (local ? String(text) : String(text).replace(pathRe, where).replace(/\/dev\/[^\s,;:()'"]+/g, 'its device'));
   /** A write's reply wait, and the latest a write may still be sent so its reply beats the core's limit. */
   const writeWaitMs = Math.min(timeoutMs, WRITE_REPLY_MAX_MS);
   const writeDeadlineMs = CORE_WRITE_LIMIT_MS - writeWaitMs - WRITE_MARGIN_MS;
@@ -165,8 +166,7 @@ export function createRtuBus({ path, name = '', showPath = false, timeoutMs = SE
   let warnedMixed = false;
   /**
    * Units that owe a reply. `out` are the requests they left unanswered; `soft` is set once the
-   * immediate retry was answered and one more reply may still arrive: requests then wait
-   * (until `softUntil`) instead of failing.
+   * immediate retry was answered and one more reply may still arrive (until `softUntil`).
    * @type {Map<number, {out: Array<{req: Buffer, sentAt: number, at: number, retried: boolean}>, soft: boolean, softUntil: number}>}
    */
   const owed = new Map();
@@ -200,7 +200,8 @@ export function createRtuBus({ path, name = '', showPath = false, timeoutMs = SE
     if (now >= freeAt(u)) { owed.delete(unit); return null; }
     return u;
   }
-  const freeAt = (u) => (u.soft ? u.softUntil : u.out.length ? u.out[u.out.length - 1].at + quarantineMs : 0);
+  /** The latest of: the wait for a second reply after an answered retry, and the quarantine of the last unanswered request. */
+  const freeAt = (u) => Math.max(u.soft ? u.softUntil : 0, u.out.length ? u.out[u.out.length - 1].at + quarantineMs : 0);
   const isWriteFrame = (req) => req[1] === 5 || req[1] === 6;
 
   /** May `request` go out now? */
@@ -215,7 +216,9 @@ export function createRtuBus({ path, name = '', showPath = false, timeoutMs = SE
       if (u.out.some((o) => isWriteFrame(o.req))) return { refuse: true };
       return echo === null ? { waitUntil: freeAt(u) } : { go: true };
     }
-    if (u.soft) return { waitUntil: u.softUntil };
+    // Also after an answered retry: the unit's other tags fail at once for this round, so the
+    // round returns with what it has instead of sitting in the queue past the core's deadline.
+    if (u.soft) return { refuse: true };
     const only = u.out.length === 1 ? u.out[0] : null;
     if (only && !only.retried && only.req.equals(request) && now - only.at <= timeoutMs) return { go: true, retryOf: only };
     return { refuse: true };
@@ -509,7 +512,6 @@ export function createRtuBus({ path, name = '', showPath = false, timeoutMs = SE
         if (isRead && sawEcho) echo = true;
         const u = owed.get(unit) ?? { out: [], soft: false, softUntil: 0 };
         u.out.push({ req: request, sentAt, at: clock.now(), retried: false });
-        if (isRead) u.soft = false;
         owed.set(unit, u);
       }
       // Whatever is still arriving belongs to a request we have given up on.
@@ -631,6 +633,8 @@ export function createRtuBus({ path, name = '', showPath = false, timeoutMs = SE
       }
       return new Promise((resolve, reject) => {
         queue.push({ ...job, resolve, reject });
+        // A job that waits for a unit is let go the moment it is aborted, not at the next wake-up.
+        job.signal?.addEventListener?.('abort', wake, { once: true });
         wake();
         pump();
       });
@@ -993,7 +997,7 @@ export function createModbusRtuDriver({ load = loadSerialLibrary, platform = pro
             // Sent once. A write that timed out may still have been carried out, so it is never
             // repeated here: the platform shows the failure and a person decides.
             const frame = await h.bus.request({ settings: h.settings, request, write: true, deadline: received + within, signal });
-            if (!frame.equals(request)) throw new DriverError(`the unit acknowledged something else than ${label}=${value}`, { code: 'mismatch' });
+            if (!frame.equals(request)) throw new DriverError(`the unit acknowledged something else than ${label}=${value}: ${unsure}`, { code: 'mismatch' });
             log.info(`modbus-rtu: wrote ${label}=${value} to ${target} (device ${h.id})`);
             return { ok: true, value };
           } catch (err) {

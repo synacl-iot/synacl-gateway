@@ -153,12 +153,18 @@ test('echo is kept across a reopen for other bus settings: no extra read, and an
 
 // ─── 2. Late replies ────────────────────────────────────────────────────────────────────────
 
-test('a unit 1.5 × slower than the timeout: every value under its own tag, and one warning to raise timeoutMs', async () => {
+test('a unit 1.5 × slower than the timeout: its first tag gets through on the retry, nothing lands under another tag, one warning', async () => {
   const unit = createUnit({ holding: { 0: 1111, 1: 2222, 2: 3333 }, delayMs: 1.5 * T });
   const { drv, log } = setup({ units: { 1: unit } });
   const d = dev(tagsAt(0, 1, 2));
   const h = await drv.open(d);
-  for (let round = 0; round < 2; round++) assert.deepEqual((await read(drv, h, d)).values, { t0: 1111, t1: 2222, t2: 3333 }, `round ${round}`);
+  for (let round = 0; round < 3; round++) {
+    const r = await read(drv, h, d);
+    assert.deepEqual(r.values, { t0: 1111 }, `round ${round}`);
+    assert.deepEqual(r.errors, { t1: 'modbus/timeout', t2: 'modbus/timeout' });
+    assert.equal(r.reachable, true);
+    await sleep(2 * T); // the second reply goes by and is thrown away
+  }
   assert.equal(log.lines.filter((l) => /unit 1 on port "main" answered after the reply timeout \(100 ms\).*raise "timeoutMs"/.test(l.msg)).length, 1);
   await drv.close(h);
 });
@@ -631,27 +637,79 @@ test('a slow unit whose delay varies: after an answered retry the unit stays clo
   await sleep(300);
 });
 
-test('a lost frame whose second reply never comes: the unit\'s other tags wait one quarantine, the rest of the line does not', async () => {
-  const unit = createUnit({ holding: { 0: 1, 1: 2 } });
+test('one lost frame on a healthy unit: the round returns at once with what it has, and the unit is read again after one quarantine', async () => {
+  const unit = createUnit({ holding: { 0: 1, 1: 2, 2: 3 } });
   const other = createUnit({ holding: { 0: 9 } });
-  const { drv } = setup({ units: { 1: unit, 2: other } });
-  const d = dev(tagsAt(0, 1));
+  const { drv, line } = setup({ units: { 1: unit, 2: other } });
+  const d = dev(tagsAt(0, 1, 2));
   const d2 = dev(tagsAt(0), { modbusId: 2 });
   const h = await drv.open(d);
   const h2 = await drv.open(d2);
   await read(drv, h, d);
   unit.silent = 1;
   const t0 = Date.now();
-  const p = read(drv, h, d);
-  await sleep(T + 60);
-  const t1 = Date.now();
-  assert.deepEqual((await read(drv, h2, d2)).values, { t0: 9 });
-  assert.ok(Date.now() - t1 < 60, 'another unit is read meanwhile');
-  assert.deepEqual((await p).values, { t0: 1, t1: 2 });
+  const r = await read(drv, h, d);
   const took = Date.now() - t0;
-  assert.ok(took >= T + 5 * T - 20 && took < T + 5 * T + 250, `took ${took} ms: the timeout, then a full quarantine (500 ms), not half a timeout`);
+  assert.ok(took < T + 120, `the round took ${took} ms: one timeout and the retry, not a quarantine on top`);
+  assert.deepEqual(r.values, { t0: 1 }, 'the tag that did answer is kept');
+  assert.deepEqual(r.errors, { t1: 'modbus/timeout', t2: 'modbus/timeout' });
+  assert.equal(r.reachable, true);
+  // A second reply to t0 may still come: nothing else is asked of the unit meanwhile.
+  const sent = line.sent.length;
+  const again = await read(drv, h, d);
+  assert.deepEqual(again.values, {});
+  assert.equal(again.reachable, true, 'heard a moment ago');
+  assert.equal(line.sent.length, sent);
+  assert.deepEqual((await read(drv, h2, d2)).values, { t0: 9 }, 'the rest of the line goes on');
+  await sleep(QUARANTINE);
+  assert.deepEqual((await read(drv, h, d)).values, { t0: 1, t1: 2, t2: 3 });
   await drv.close(h);
   await drv.close(h2);
+});
+
+test('a write waiting for a unit is let go the moment it is aborted', async () => {
+  // Echo not known and a read reply owed: the write waits in the queue for the quarantine.
+  const unit = createUnit({ holding: { 3: 0 } });
+  unit.silent = 1;
+  const { drv, line } = setup({ units: { 1: unit } });
+  const h = await drv.open(dev([]));
+  await drv.write(h, HR(3, 9)); // the read made first got no reply
+  const ac = new AbortController();
+  const t0 = Date.now();
+  const p = drv.write(h, HR(3, 9), { signal: ac.signal });
+  await sleep(60);
+  ac.abort();
+  const w = await p;
+  assert.ok(Date.now() - t0 < 150, `released after ${Date.now() - t0} ms, not when the quarantine ran out`);
+  assert.equal(w.ok, false);
+  assert.match(w.error, /hr3=9 was not sent/);
+  assert.deepEqual(fcs(line), [3]);
+  await drv.close(h);
+});
+
+test('an unanswered write is owed whatever else the unit owes: the next write is not sent, and a wrong acknowledgement says what it means', async () => {
+  const unit = createUnit({ holding: { 0: 1, 3: 0 } });
+  const { drv } = setup({ units: { 1: unit } });
+  const d = dev(tagsAt(0));
+  const h = await drv.open(d);
+  await read(drv, h, d);
+  unit.silent = 1;
+  assert.deepEqual((await read(drv, h, d)).values, { t0: 1 }); // lost frame, retry answered: a second reply may be owed
+  await sleep(5 * T - 60); // near the end of that wait
+  unit.delayMs = 1.5 * T;
+  const w1 = await drv.write(h, HR(3, 7)); // its acknowledgement comes after the timeout
+  assert.match(w1.error, /may or may not have been carried out/);
+  const w2 = await drv.write(h, HR(3, 8)); // the earlier wait has run out by now; the write's own has not
+  assert.equal(w2.error, 'unit 1 on port "main" has not answered earlier requests; hr3=8 was not sent (modbus/timeout)');
+  await sleep(4 * T);
+  assert.deepEqual(unit.writes.map((x) => x.value), [7], 'the second was never on the line');
+
+  // An acknowledgement for another value: sent, and nobody knows what the unit did.
+  unit.delayMs = 0;
+  unit.answer = (fc, addr) => ({ body: [fc, addr >> 8, addr & 0xff, 0x12, 0x34] });
+  const w3 = await drv.write(h, HR(3, 5));
+  assert.equal(w3.error, 'hr3: the unit acknowledged something else than hr3=5: the write may or may not have been carried out');
+  await drv.close(h);
 });
 
 test('a lost poll does not keep a write from a healthy unit; the late read reply is thrown away inside the write', async () => {
@@ -715,6 +773,8 @@ test('the path is scrubbed before the text is cut, whatever its case, with or wi
     ['win32', 'COM3', 'Opening \\\\.\\COM3: Access denied', /COM3|\\\\\.\\/i],
     ['win32', '\\\\.\\COM13', 'Opening COM13: File not found', /COM13/i],
     ['win32', 'com7', 'Opening COM7: File not found', /COM7/i],
+    // Another device whose name begins like this port's: not this port, and not `port "main"0`.
+    ['linux', '/dev/ttyUSB1', 'Error: Permission denied, cannot open /dev/ttyUSB10; see /dev/ttyUSB1', /ttyUSB|"main"\d/],
   ]) {
     const sim = createRtuSim();
     const line = sim.addPort(path, {});
