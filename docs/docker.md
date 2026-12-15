@@ -146,6 +146,8 @@ volumes:
 
 and in `/data/config.json`: `"docker": { "host": "http://docker-proxy:2375" }`, then `docker compose restart gateway`. Even a compromised gateway can then only read container state.
 
+**RS-485 devices: giving the container the adapter.** Pass the adapter with `--device` and the group that owns it with `--group-add`, then name the port with `serial add`; the full recipe and what an unplugged adapter means for a container are in [drivers](drivers.md#in-the-gateways-container).
+
 **Commands (`exec`) in the container** run inside the gateway's container: they see its filesystem and its tools (the image is Alpine with Node.js), not the host's. `config.json` in the volume is `0600` and owned by `node`; a bind-mounted file (or directory) that the group or everyone can write makes the gateway refuse every command (`exec/config_insecure`) and every driver in `drivers` until the mode is fixed and the container restarted. With only environment variables (no `config.json`) there are no commands and no drivers.
 
 ## Updating

@@ -101,8 +101,10 @@ export function createRtuBus({ path, name = '', timeoutMs = SERIAL_TIMEOUT.defau
   // next transaction repeats it and is answered, the answer may be the LATE reply to the first
   // attempt — and then a second reply is still on its way, shaped exactly like the answer to
   // whatever is asked next. The line is held until that reply would have come and gone.
+  // Only while that late reply could still come: one more timeout after the first ran out.
   /** @type {string|null} */
   let timedOutRequest = null;
+  let timedOutAt = 0;
   let holdUntil = 0;
   const warnedSlow = new Set();
   const counters = { transactions: 0, opens: 0, maxInFlight: 0, inFlight: 0 };
@@ -247,7 +249,7 @@ export function createRtuBus({ path, name = '', timeoutMs = SERIAL_TIMEOUT.defau
     counters.transactions++;
     counters.inFlight++;
     counters.maxInFlight = Math.max(counters.maxInFlight, counters.inFlight);
-    const repeatsTimedOut = timedOutRequest !== null && timedOutRequest === request.toString('hex');
+    const repeatsTimedOut = timedOutRequest !== null && timedOutRequest === request.toString('hex') && clock.now() - timedOutAt <= timeoutMs + wireMs;
     timedOutRequest = null;
     try {
       const frame = await new Promise((resolve, reject) => {
@@ -317,7 +319,7 @@ export function createRtuBus({ path, name = '', timeoutMs = SERIAL_TIMEOUT.defau
       }
       return frame;
     } catch (err) {
-      if (err?.code === 'timeout') timedOutRequest = request.toString('hex');
+      if (err?.code === 'timeout') { timedOutRequest = request.toString('hex'); timedOutAt = clock.now(); }
       // Whatever is still arriving belongs to a request we have given up on.
       if ((err?.code === 'timeout' || err?.code === 'crc') && port === p) await flush(p);
       throw err;

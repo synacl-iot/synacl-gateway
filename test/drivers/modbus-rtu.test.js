@@ -611,6 +611,23 @@ test('a unit slower than the timeout: the late reply to the first attempt never 
   await drv.close(h);
 });
 
+test('a unit that was off and is back: no hold, no "slow unit" warning', async () => {
+  const unit = createUnit({ holding: { 0: 5 } });
+  unit.silent = Infinity;
+  const { drv, log } = setup({ units: { 1: unit }, timeoutMs: 100 });
+  const device = dev([{ name: 'a', mbAddress: 0 }]);
+  const h = await drv.open(device);
+  assert.equal((await read(drv, h, device)).reason, 'modbus/timeout');
+  await sleep(200); // longer than any late reply could take
+  unit.silent = 0;
+  const t0 = Date.now();
+  assert.deepEqual((await read(drv, h, device)).values, { a: 5 });
+  assert.deepEqual((await read(drv, h, device)).values, { a: 5 });
+  assert.ok(Date.now() - t0 < 90, 'the line was not held');
+  assert.doesNotMatch(log.text(), /answered only after a retry/);
+  await drv.close(h);
+});
+
 test('abort: queued requests are dropped without touching the line; close settles everything', async () => {
   const unit = createUnit({ holding: { 0: 1, 1: 2, 2: 3 }, delayMs: 40 });
   const { drv, line } = setup({ units: { 1: unit }, timeoutMs: 500 });
