@@ -31,6 +31,7 @@ import { modbusTcpDriver } from './modbus-tcp.js';
 import { execDriver } from './exec.js';
 import { CONFIG_FILE, CONFIG_TRUST, configTrust } from '../core/config-trust.js';
 import { dockerDriver } from './docker.js';
+import { modbusRtuDriver } from './modbus-rtu.js';
 
 export { defineDriver, DriverError, apiVersion, validateDriverDefinition } from './api.js';
 export { hostDriver, createHostDriver, describeHostMetrics, createHostSampler, HOST_METRICS } from './host.js';
@@ -38,6 +39,7 @@ export { mqttBridgeDriver, createMqttBridgeDriver } from './mqtt-bridge.js';
 export { modbusTcpDriver, createModbusTcpDriver } from './modbus-tcp.js';
 export { execDriver, createExecDriver, CONFIG_FILE } from './exec.js';
 export { dockerDriver, createDockerDriver, pingDocker } from './docker.js';
+export { modbusRtuDriver, createModbusRtuDriver } from './modbus-rtu.js';
 
 /** @typedef {import('../core/types.js').DriverDefinition} DriverDefinition */
 /** @typedef {import('../core/types.js').DriverInstance} DriverInstance */
@@ -47,10 +49,10 @@ export { dockerDriver, createDockerDriver, pingDocker } from './docker.js';
 /** @typedef {import('../core/types.js').Clock} Clock */
 
 /** The drivers every gateway has, in registration order. */
-export const BUILTIN_DRIVERS = Object.freeze([hostDriver, mqttBridgeDriver, modbusTcpDriver, execDriver, dockerDriver]);
+export const BUILTIN_DRIVERS = Object.freeze([hostDriver, mqttBridgeDriver, modbusTcpDriver, execDriver, dockerDriver, modbusRtuDriver]);
 
 // Which FileConfig section each built-in receives as ctx.options.
-const BUILTIN_OPTIONS = { host: 'host', 'mqtt-bridge': 'bridge', exec: 'exec', docker: 'docker' };
+const BUILTIN_OPTIONS = { host: 'host', 'mqtt-bridge': 'bridge', exec: 'exec', docker: 'docker', 'modbus-rtu': 'serial' };
 
 const REASON_MAX = 128;
 /** The platform's `data` / `data-backfill` schema limits: one value more and it rejects the whole message. */
@@ -406,7 +408,8 @@ export async function createDriverRegistry({ config = {}, home, log, clock, sign
 
   // A built-in whose place in the capability report depends on its config.json section has
   // `fromConfig(options, {log})` → {advertise, capabilities, options}: exec is listed only when a
-  // usable command is configured, with the command names as sensorModels.exec. Unlisted, it still
+  // usable command is configured, with the command names as sensorModels.exec; modbus-rtu (rs485)
+  // only when a serial port is set up, with the port names as sensorModels.rs485. Unlisted, it still
   // serves its protocol, so a device configured earlier reports why it cannot run.
   for (const entry of serving()) {
     if (entry.source !== 'builtin' || typeof entry.def.fromConfig !== 'function') continue;

@@ -131,7 +131,7 @@ export default { apiVersion: 1, name: 'exec', protocols: ['exec', 'mine'], creat
   assert.match(errors[0].msg, /config\.json: refusing its exec commands and its drivers \(1\): it is writable by its group and every user \(mode 666\)\. Whoever can change that file chooses what this gateway runs\. Fix: chmod 600 .*config\.json, then restart the gateway\. Until then exec devices report exec\/config_insecure\./);
   assert.deepEqual(r.loadErrors().map((e) => e.spec), ['drivers']);
   assert.deepEqual(r.configRefused(), { file: loose.path, reason: 'it is writable by its group and every user (mode 666)', fix: `chmod 600 ${loose.path}` });
-  assert.deepEqual(r.drivers().map((d) => `${d.name}:${d.source}`), ['host:builtin', 'mqtt-bridge:builtin', 'modbus-tcp:builtin', 'exec:builtin', 'docker:builtin']);
+  assert.deepEqual(r.drivers().map((d) => `${d.name}:${d.source}`), ['host:builtin', 'mqtt-bridge:builtin', 'modbus-tcp:builtin', 'exec:builtin', 'docker:builtin', 'modbus-rtu:builtin']);
   assert.ok(!r.protocols().includes('mine'));
   assert.equal((await readExec(r, 'ok')).reason, 'exec/config_insecure');
 
