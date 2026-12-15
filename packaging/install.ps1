@@ -181,7 +181,7 @@ function Install-SynaclGateway {
       $base = "$repoUrl/releases/download/v$version"
       if ($env:SGW_DOWNLOAD_BASE) { $base = $env:SGW_DOWNLOAD_BASE } # a URL or a local folder (tests)
       if ($base -match '^file:') { $base = ([Uri]$base).LocalPath }
-      $base = $base.TrimEnd('/', '\')
+      $base = $base.TrimEnd([char[]]@('/', '\'))
       $tmp = Join-Path ([IO.Path]::GetTempPath()) ('sgw-install-' + [Guid]::NewGuid().ToString('N'))
       New-Item -ItemType Directory -Path $tmp | Out-Null
       $zip = Join-Path $tmp $file

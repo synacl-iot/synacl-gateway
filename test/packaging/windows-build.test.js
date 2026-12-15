@@ -157,8 +157,9 @@ test('cmd launcher: CRLF line endings, ASCII, runs bin\\node.exe on lib\\bin\\sy
   assert.doesNotMatch(text, /(?<!\r)\n/, 'every line ends in CRLF');
   assert.ok(text.endsWith('\r\n'));
   assert.match(text, /^@echo off\r\n/);
-  assert.match(text, /"%dp0%node\.exe" "%dp0%\.\.\\lib\\bin\\synacl-gateway\.js" %\*\r\n$/);
-  assert.match(text, /set "SYNACL_GATEWAY_ARGV0=%name%"/);
+  assert.match(text, /^setlocal\r\ncall :find_self\r\nset "SYNACL_GATEWAY_ARGV0=%name%"\r\n"%dp0%node\.exe" "%dp0%\.\.\\lib\\bin\\synacl-gateway\.js" %\*\r\nexit \/b %ERRORLEVEL%\r\n/m);
+  assert.match(text, /^:find_self\r\nset "dp0=%~dp0"\r\nset "name=%~n0"\r\nexit \/b\r\n$/m);
+  assert.doesNotMatch(text, /^(?!rem ).*\btitle\b/m, 'the console title is left alone');
 });
 
 test('node-runtime.json: win-x64 is the official Windows zip of the same Node.js, and every target has a serial port prebuild', () => {
