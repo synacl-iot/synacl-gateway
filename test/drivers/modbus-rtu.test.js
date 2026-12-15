@@ -33,15 +33,19 @@ const meter = (over = {}) => createUnit({
 });
 
 /** A driver instance over a simulated machine with one port named `main`. */
-function setup({ units = { 1: meter() }, ports, timeoutMs = 100, log = createCaptureLog(), clock = realClock, load, platform = 'linux' } = {}) {
+function setup({ units = { 1: meter() }, ports, timeoutMs = 100, log = createCaptureLog(), clock = realClock, load, platform = 'linux', deps = {} } = {}) {
   const sim = createRtuSim();
   const line = sim.addPort(PATH, units);
-  const def = createModbusRtuDriver({ load: load ?? sim.load, platform });
+  const def = createModbusRtuDriver({ load: load ?? sim.load, platform, ...deps });
   const options = { ports: ports ?? { main: { path: PATH, timeoutMs } } };
   const drv = def.create(makeCtx({ log, clock, options }));
   return { sim, line, def, drv, log, options };
 }
 const dev = (tags, conn = {}) => makeDevice({ protocol: 'rs485', conn: { modbusId: 1, baudRate: 115200, tickDuration: 10000, ...conn }, tags });
+/** A unit left alone for this long after an unanswered request, with the 100 ms test timeout: 5 × it, and a margin. */
+const QUARANTINE = 560;
+const HR = (address, value) => ({ kind: 'modbus', registerType: 'holding', address, value });
+const fcs = (line, from = 0) => line.sent.slice(from).map((x) => x.bytes[1]);
 const read = (drv, h, device, opts = {}) => drv.read(h, device.tags, { reason: 'interval', signal: new AbortController().signal, ...opts });
 
 test('all four tables and every format, both word orders; raw values', async () => {
@@ -237,7 +241,8 @@ test('fromConfig: rs485 is offered only with a usable port; names are sensorMode
   const two = def.fromConfig({ ports: { zeta: { path: '/dev/ttyUSB1' }, alpha: { path: '/dev/ttyUSB0', timeoutMs: 250 } } }, { log });
   assert.equal(two.advertise, true);
   assert.deepEqual(two.capabilities, { modbusFormats: true, sensorModels: { rs485: ['zeta', 'alpha'] } });
-  assert.match(log.text(), /info modbus-rtu: serial ports set up: zeta \(\/dev\/ttyUSB1\), alpha \(\/dev\/ttyUSB0\)/);
+  assert.match(log.text(), /info modbus-rtu: serial ports set up: zeta, alpha\s*$/m);
+  assert.doesNotMatch(log.text(), /\/dev\//, 'the log can be read from the platform: names, never paths');
 
   const bad = createCaptureLog();
   const r = def.fromConfig({ ports: { 'Bad Name': { path: '/dev/ttyUSB0' }, rel: { path: 'ttyUSB0' }, ok: { path: '/dev/ttyUSB2', timeoutMs: 5 } } }, { log: bad });
@@ -276,7 +281,7 @@ test('the built-in loads the real serial library only when a port is set up', as
   else assert.match(log.text(), /serial\/unavailable/);
 });
 
-test('a silent unit: modbus/timeout after one retry, the rest of its round is skipped, then one attempt per round', async () => {
+test('a silent unit: modbus/timeout after one retry, then nothing is asked of it until its quarantine is over, then one attempt', async () => {
   const dead = createUnit({ holding: { 0: 1, 1: 2, 2: 3 } });
   dead.silent = Infinity;
   const { drv, line, log } = setup({ units: { 1: dead } });
@@ -286,53 +291,71 @@ test('a silent unit: modbus/timeout after one retry, the rest of its round is sk
   assert.deepEqual(r.values, {});
   assert.equal(r.reachable, false);
   assert.equal(r.reason, 'modbus/timeout');
-  assert.equal(r.errors.a, 'modbus/timeout');
-  assert.match(r.errors.b, /^skipped/);
+  assert.deepEqual(r.errors, { a: 'modbus/timeout', b: 'modbus/timeout', c: 'modbus/timeout' });
   assert.equal(line.sent.length, 2, 'tag a twice, b and c not at all');
   assert.equal(line.opens.length, 1, 'a timeout does not close the port');
-  assert.ok(line.flushes >= 3, 'the receive buffer is discarded before each request and after a timeout');
 
+  // Its replies may still be on their way: nothing more is asked, and the round costs no time.
+  const t0 = Date.now();
   const r2 = await read(drv, h, device);
   assert.equal(r2.reason, 'modbus/timeout');
-  assert.equal(line.sent.length, 3, 'a unit that stayed silent gets one attempt in the next round');
+  assert.equal(r2.reachable, false);
+  assert.equal(line.sent.length, 2);
+  assert.ok(Date.now() - t0 < 60, 'a quarantined unit fails at once');
+
+  await sleep(QUARANTINE);
+  const r3 = await read(drv, h, device);
+  assert.equal(r3.reason, 'modbus/timeout');
+  assert.equal(line.sent.length, 3, 'a unit that stayed silent gets one attempt, not two');
   assert.equal(log.lines.filter((l) => l.level === 'warn').length, 1, 'logged on change only');
 
   // It comes back: values again, and the retry is restored.
   dead.silent = 0;
-  const r3 = await read(drv, h, device);
-  assert.deepEqual(r3.values, { a: 1, b: 2, c: 3 });
-  assert.equal(r3.reachable, true);
+  await sleep(QUARANTINE);
+  const r4 = await read(drv, h, device);
+  assert.deepEqual(r4.values, { a: 1, b: 2, c: 3 });
+  assert.equal(r4.reachable, true);
   assert.match(log.text(), /info modbus-rtu: .*all 3 tags read again/);
   dead.silent = 1;
-  const r4 = await read(drv, h, device);
-  assert.deepEqual(r4.values, { a: 1, b: 2, c: 3 }, 'one lost reply is retried');
+  const r5 = await read(drv, h, device);
+  assert.deepEqual(r5.values, { a: 1, b: 2, c: 3 }, 'one lost reply is retried, and the other tags still read in that round');
   assert.equal(line.opens.length, 1);
+  assert.doesNotMatch(log.text(), /answered after the reply timeout/, 'a lost reply is not a slow unit');
   await drv.close(h);
 });
 
-test('a damaged reply: retried once, then modbus/crc; the port stays open and the next round reads', async () => {
-  const unit = createUnit({ holding: { 0: 77, 1: 78 } });
+test('a damaged reply: retried once, then modbus/crc; one bad tag does not hide the next, two end the round', async () => {
+  const unit = createUnit({ holding: { 0: 77, 1: 78, 2: 79 } });
   const { drv, line } = setup({ units: { 1: unit }, timeoutMs: 2000 });
-  const device = dev([{ name: 'a', mbAddress: 0 }, { name: 'b', mbAddress: 1 }]);
+  const device = dev([{ name: 'a', mbAddress: 0 }, { name: 'b', mbAddress: 1 }, { name: 'c', mbAddress: 2 }]);
   const h = await drv.open(device);
 
   unit.corrupt = 1;
   const t0 = Date.now();
   const r = await read(drv, h, device);
-  assert.deepEqual(r.values, { a: 77, b: 78 }, 'one bad CRC is retried');
+  assert.deepEqual(r.values, { a: 77, b: 78, c: 79 }, 'one bad CRC is retried');
   assert.ok(Date.now() - t0 < 1500, 'a complete frame with a bad CRC fails early, not after the full timeout');
-  assert.equal(line.sent.length, 3);
+  assert.equal(line.sent.length, 4);
 
   unit.corrupt = 2;
   const r2 = await read(drv, h, device);
-  assert.deepEqual(r2.values, {});
-  assert.equal(r2.reachable, false);
-  assert.equal(r2.reason, 'modbus/crc');
-  assert.equal(r2.errors.a, 'modbus/crc');
-  assert.match(r2.errors.b, /^skipped/);
+  assert.deepEqual(r2.values, { b: 78, c: 79 }, 'the tags after the damaged one are still read');
+  assert.equal(r2.reachable, true);
+  assert.deepEqual(r2.errors, { a: 'modbus/crc' });
 
+  unit.corrupt = 3;
+  const before = line.sent.length;
   const r3 = await read(drv, h, device);
-  assert.deepEqual(r3.values, { a: 77, b: 78 });
+  assert.deepEqual(r3.values, {});
+  assert.equal(r3.reachable, false);
+  assert.equal(r3.reason, 'modbus/crc');
+  assert.equal(r3.errors.a, 'modbus/crc');
+  assert.equal(r3.errors.b, 'modbus/crc');
+  assert.match(r3.errors.c, /^skipped/);
+  assert.equal(line.sent.length - before, 3, 'a twice, b once (no retry after another tag failed), c not at all');
+
+  const r4 = await read(drv, h, device);
+  assert.deepEqual(r4.values, { a: 77, b: 78, c: 79 }, 'a damaged reply HAS arrived: nothing is owed, the next round reads');
   assert.equal(line.opens.length, 1, 'never reopened');
   await drv.close(h);
 });
@@ -356,6 +379,9 @@ test('a reply cut short is modbus/crc; stray bytes ahead of a frame and a reply 
   assert.equal(r.reachable, false);
   assert.equal(r.reason, 'modbus/crc', 'bytes arrived, no whole reply');
   port.emit = emit;
+  // Half a reply is not a reply: the rest may still come, so the unit is left alone for a while.
+  assert.equal((await read(drv, h, device)).reason, 'modbus/timeout');
+  await sleep(QUARANTINE);
   assert.deepEqual((await read(drv, h, device)).values, { a: 5 });
   await drv.close(h);
 });
@@ -377,10 +403,10 @@ test('two units on one line, one dead: the live one keeps reporting, round after
     assert.equal(rg.reachable, true);
     assert.equal(rb.reachable, false);
     assert.equal(rb.reason, 'modbus/timeout');
-    // The dead unit costs the line at most two timeouts in the first round and one after.
-    assert.ok(Date.now() - t0 < (round === 0 ? 2 : 1) * 300 + 280, `round ${round} took ${Date.now() - t0} ms`);
+    // The dead unit costs the line two timeouts in the first round and nothing while it is left alone.
+    assert.ok(Date.now() - t0 < (round === 0 ? 2 * 300 : 0) + 280, `round ${round} took ${Date.now() - t0} ms`);
   }
-  assert.equal(line.sent.filter((s) => s.bytes[0] === 2).length, 4, 'dead unit: 2 attempts, then 1 per round');
+  assert.equal(line.sent.filter((s) => s.bytes[0] === 2).length, 2, 'dead unit: 2 attempts, then left alone for 5 timeouts');
   assert.equal(line.collisions, 0);
   assert.equal(line.opens.length, 1);
   await drv.close(hg);
@@ -401,8 +427,6 @@ test('one transaction in flight: concurrent reads of many devices never overlap 
   assert.equal(line.opens.length, 1, 'one open port for both names');
   // Devices take turns tag by tag: nobody waits for another device's whole round.
   assert.deepEqual(line.sent.slice(0, 5).map((s) => s.bytes[0]), [1, 2, 3, 4, 5]);
-  // A reply is never taken for another unit's: the frame gap is kept between requests.
-  for (let i = 1; i < line.sent.length; i++) assert.ok(line.sent[i].at - line.sent[i - 1].at >= 5, 'each request waited for the previous reply');
   await Promise.all(handles.map((h) => drv.close(h)));
   assert.equal(sim.ports.get(PATH).holder, null);
 });
@@ -452,7 +476,7 @@ test('unplug: serial/port_missing, the open is retried every round, and replug r
   sim.replug(PATH);
   assert.deepEqual((await read(drv, h, device)).values, { a: 65534, b: 1234 });
   assert.equal(line.opens.length, 2);
-  assert.match(log.text(), /info modbus-rtu: port "main" \(\/dev\/ttySIM0\) is open again/);
+  assert.match(log.text(), /info modbus-rtu: port "main" is open again/);
   await drv.close(h);
 });
 
@@ -483,7 +507,7 @@ test('open refusals: permission denied, busy, a write that fails', async () => {
   // A refusal nobody has a name for: serial/error, with the system's words in the log.
   line.openError = 'Error: Input/output error, cannot open /dev/ttySIM0';
   assert.equal((await read(drv, h, device)).reason, 'serial/error');
-  assert.match(log.text(), /warn modbus-rtu: cannot open port "main" \(\/dev\/ttySIM0\): Error: Input\/output error, cannot open \/dev\/ttySIM0 \(serial\/error\)/);
+  assert.match(log.text(), /warn modbus-rtu: cannot open port "main": Error: Input\/output error, cannot open port "main" \(serial\/error\)/);
   line.openError = null;
   assert.deepEqual((await read(drv, h, device)).values, { a: 65534 });
   // The adapter fails under us: the port is dropped and opened again next round.
@@ -492,6 +516,7 @@ test('open refusals: permission denied, busy, a write that fails', async () => {
   line.writeError = null;
   assert.deepEqual((await read(drv, h, device)).values, { a: 65534 });
   assert.equal(line.opens.length, 2);
+  assert.doesNotMatch(log.text(), /ttySIM0/, 'the system names the path in its refusal; the log says the port name');
   await drv.close(h);
 });
 
@@ -507,7 +532,9 @@ test('writes: FC05 for a coil, FC06 for a holding register, checked against the 
   assert.deepEqual(await drv.write(h, { kind: 'modbus', registerType: 'holding', address: 300, value: -2 }), { ok: true, value: -2 });
   assert.deepEqual([...line.sent.at(-1).bytes], [...sealFrame([1, 6, 0x01, 0x2c, 0xff, 0xfe])]);
   assert.deepEqual(unit.writes, [{ fc: 5, addr: 9, value: true }, { fc: 5, addr: 9, value: false }, { fc: 6, addr: 300, value: 0xfffe }]);
-  assert.match(log.text(), /info modbus-rtu: wrote hr300=-2 on port "main" \(\/dev\/ttySIM0\) unit 1/);
+  assert.deepEqual(await drv.write(h, { kind: 'modbus', registerType: 'coil', address: 9, value: true }), { ok: true, value: 1 });
+  assert.deepEqual(await drv.write(h, { kind: 'modbus', registerType: 'coil', address: 9, value: false }), { ok: true, value: 0 });
+  assert.match(log.text(), /info modbus-rtu: wrote hr300=-2 to unit 1 on port "main" \(device /);
 
   // Refused before anything is sent.
   const sent = line.sent.length;
@@ -518,6 +545,16 @@ test('writes: FC05 for a coil, FC06 for a holding register, checked against the 
     { kind: 'modbus', registerType: 'holding', address: 0, value: 1.5 },
     { kind: 'modbus', registerType: 'holding', address: 65536, value: 1 },
     { kind: 'modbus', registerType: 'coil', address: 0, value: 'on' },
+    { kind: 'modbus', registerType: 'coil', address: 0, value: 0.0001 }, // "not zero" is not "on"
+    { kind: 'modbus', registerType: 'coil', address: 0, value: 2 },
+    { kind: 'modbus', registerType: 'coil', address: 0, value: -1 },
+    { kind: 'modbus', registerType: 'coil', address: 0, value: '1' },
+    { kind: 'modbus', registerType: 'coil', address: 0, value: null },
+    { kind: 'modbus', registerType: 'holding', address: 0, value: '5' },
+    { kind: 'modbus', registerType: 'holding', address: 0, value: [5] },
+    { kind: 'modbus', registerType: 'constructor', address: 0, value: 1 },
+    { kind: 'modbus', registerType: '__proto__', address: 0, value: 1 },
+    { kind: 'modbus', address: 0, value: 1 },
     { kind: 'actuator', value: 1 },
   ]) assert.equal((await drv.write(h, op)).ok, false, JSON.stringify(op));
   assert.equal(line.sent.length, sent);
@@ -537,10 +574,16 @@ test('writes: an exception reply, a silent unit (sent once, never repeated), a w
   const before = line.sent.length;
   const silent = await drv.write(h, { kind: 'modbus', registerType: 'coil', address: 1, value: 1 });
   assert.equal(silent.ok, false);
-  assert.match(silent.error, /^no reply from port "main" \(\/dev\/ttySIM0\) unit 1 writing co1 \(modbus\/timeout\)$/);
+  // Sent and not acknowledged: nobody can say whether the unit acted on it.
+  assert.equal(silent.error, 'no reply from unit 1 on port "main" after writing co1 (modbus/timeout): the write may or may not have been carried out');
   assert.equal(line.sent.length - before, 1, 'a write is never retried');
+  // Its acknowledgement may still come: the next write to that unit is held back, and says so.
+  const next = await drv.write(h, { kind: 'modbus', registerType: 'coil', address: 2, value: 1 });
+  assert.equal(next.error, 'unit 1 on port "main" has not answered earlier requests; co2=1 was not sent (modbus/timeout)');
+  assert.equal(line.sent.length - before, 1);
 
   unit.silent = 0;
+  await sleep(QUARANTINE);
   unit.answer = (fc, addr) => ({ body: [fc, addr >> 8, addr & 0xff, 0x12, 0x34] }); // acknowledges another value
   const wrong = await drv.write(h, { kind: 'modbus', registerType: 'holding', address: 2, value: 7 });
   assert.equal(wrong.ok, false);
@@ -564,69 +607,18 @@ test('a write goes ahead of queued reads', async () => {
   await Promise.all(handles.map((h) => drv.close(h)));
 });
 
-test('an adapter that echoes what it sends: reads work, and an echoed write is not taken for the reply', async () => {
-  const unit = createUnit({ holding: { 0: 42 } });
-  const { drv, line } = setup({ units: { 1: unit } });
-  line.echo = true;
-  const device = dev([{ name: 'a', mbAddress: 0 }]);
-  const h = await drv.open(device);
-  assert.deepEqual((await read(drv, h, device)).values, { a: 42 });
-  assert.deepEqual(await drv.write(h, { kind: 'modbus', registerType: 'holding', address: 3, value: 8 }), { ok: true, value: 8 });
-  unit.silent = Infinity;
-  const w = await drv.write(h, { kind: 'modbus', registerType: 'holding', address: 3, value: 9 });
-  assert.equal(w.ok, false, 'only the echo came back: the unit did not acknowledge');
-  assert.match(w.error, /modbus\/timeout/);
-  const r = await read(drv, h, device);
-  assert.equal(r.reason, 'modbus/timeout', 'an echo alone is silence, not a damaged reply');
-  await drv.close(h);
-});
-
-test('a late reply is discarded, never handed to the next request', async () => {
-  // The unit answers the first request after the timeout; by then the driver is asking for
-  // another register of the same shape. RTU cannot tell the two replies apart, so the buffer is
-  // thrown away before every request.
-  const unit = createUnit({ holding: { 0: 1111, 1: 2222 } });
-  const { drv, line } = setup({ units: { 1: unit }, timeoutMs: 100 });
-  const a = dev([{ name: 'a', mbAddress: 0 }]);
-  const h = await drv.open(a);
-  unit.delayMs = 260; // later than timeout + retry
-  const r = await read(drv, h, a);
-  assert.equal(r.reason, 'modbus/timeout');
-  await sleep(300); // both late replies arrive on an idle line
-  unit.delayMs = 0;
-  const b = dev([{ name: 'b', mbAddress: 1 }]);
-  const r2 = await drv.read(h, b.tags, { reason: 'interval' });
-  assert.deepEqual(r2.values, { b: 2222 });
-  assert.ok(line.flushes >= 4);
-  await drv.close(h);
-});
-
-test('a unit slower than the timeout: the late reply to the first attempt never shifts onto the next tag', async () => {
-  // Attempt 1 times out, the retry goes out, and THEN the reply to attempt 1 arrives: right
-  // value, accepted. But the reply to the retry is still coming, and it looks exactly like the
-  // answer to the next tag. The line is held until it has passed.
-  const unit = createUnit({ holding: { 0: 1111, 1: 2222, 2: 3333 }, delayMs: 300 });
-  const { drv, log } = setup({ units: { 1: unit }, timeoutMs: 200 });
-  const device = dev([{ name: 'a', mbAddress: 0 }, { name: 'b', mbAddress: 1 }, { name: 'c', mbAddress: 2 }]);
-  const h = await drv.open(device);
-  const r = await read(drv, h, device);
-  assert.deepEqual(r.values, { a: 1111, b: 2222, c: 3333 }, 'every value under its own tag');
-  assert.equal(log.lines.filter((l) => /answered only after a retry.*raise "timeoutMs"/.test(l.msg)).length, 1);
-  await drv.close(h);
-});
-
-test('a unit that was off and is back: no hold, no "slow unit" warning', async () => {
+test('a unit that was off and is back: read again once its quarantine is over, no "slow unit" warning', async () => {
   const unit = createUnit({ holding: { 0: 5 } });
   unit.silent = Infinity;
   const { drv, log } = setup({ units: { 1: unit }, timeoutMs: 100 });
   const device = dev([{ name: 'a', mbAddress: 0 }]);
   const h = await drv.open(device);
   assert.equal((await read(drv, h, device)).reason, 'modbus/timeout');
-  await sleep(200); // longer than any late reply could take
+  await sleep(QUARANTINE);
   unit.silent = 0;
   assert.deepEqual((await read(drv, h, device)).values, { a: 5 });
   assert.deepEqual((await read(drv, h, device)).values, { a: 5 });
-  assert.doesNotMatch(log.text(), /answered only after a retry/, 'so the line was not held either');
+  assert.doesNotMatch(log.text(), /answered after the reply timeout/);
   await drv.close(h);
 });
 

@@ -28,10 +28,26 @@ export const SERIAL_TIMEOUT = Object.freeze({ min: 100, max: 10_000, default: 10
 export const SERIAL_DEFAULTS = Object.freeze({ baudRate: 9600, dataBits: 8, stopBits: 1, parity: 'none' });
 
 const R = SERIAL_REASONS;
-const PARITY = Object.freeze({ 0: 'none', 1: 'even', 2: 'odd', none: 'none', even: 'even', odd: 'odd', n: 'none', e: 'even', o: 'odd' });
+// A Map: the key comes from the platform, and an object would answer `constructor` too.
+const PARITY = new Map([['0', 'none'], ['1', 'even'], ['2', 'odd'], ['none', 'none'], ['even', 'even'], ['odd', 'odd'], ['n', 'none'], ['e', 'even'], ['o', 'odd']]);
 const WINDOWS_PORT_RE = /^(?:\\\\\.\\)?COM[1-9][0-9]{0,2}$/i;
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const quote = (v, n = 48) => JSON.stringify(typeof v === 'string' ? v.slice(0, n) : v) ?? String(v);
+
+/**
+ * A value that came from outside (the platform, config.json), written for a log line or a
+ * reason: as JSON, and never longer than `n` characters of it — whatever its type or size.
+ * @param {unknown} v
+ * @param {number} [n]
+ * @returns {string}
+ */
+export function shown(v, n = 48) {
+  if (typeof v === 'string') return v.length > n ? `${JSON.stringify(v.slice(0, n))}…` : JSON.stringify(v);
+  let s;
+  try { s = JSON.stringify(v); } catch { s = undefined; }
+  s = s === undefined ? String(v) : s;
+  return s.length > n ? `${s.slice(0, n)}…` : s;
+}
+const quote = shown;
 
 /** True when `path` could name a serial port on `platform`: absolute, or `COM3` on Windows. */
 export function isSerialPath(path, platform = process.platform) {
@@ -83,7 +99,7 @@ export function readSerialSection(options, { platform = process.platform } = {})
 
 /**
  * The bus settings a device asks for, from its `conn` exactly as the platform sent it. Numbers
- * may arrive as strings ("19200"); keys this driver does not know (`port`, `ip`, pins) are never
+ * may arrive as strings of digits ("19200"); keys this driver does not know (`port`, `ip`, pins) are never
  * looked at. Parity is the platform's number: 0 none, 1 even, 2 odd.
  * @param {Object} conn
  * @returns {{ok: true, settings: {baudRate: number, dataBits: number, stopBits: number, parity: 'none'|'even'|'odd'}}
@@ -94,7 +110,7 @@ export function busSettings(conn) {
   const num = (v, fallback) => {
     if (v === undefined || v === null || v === '') return fallback;
     if (typeof v === 'number') return v;
-    return typeof v === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(v) ? Number(v) : NaN;
+    return typeof v === 'string' && /^\s*\d{1,9}\s*$/.test(v) ? Number(v) : NaN;
   };
   const baudRate = num(c.baudRate, SERIAL_DEFAULTS.baudRate);
   if (!Number.isInteger(baudRate) || baudRate < 50 || baudRate > 4_000_000) return { ok: false, why: `baud rate ${quote(c.baudRate)} is not usable` };
@@ -103,7 +119,9 @@ export function busSettings(conn) {
   const stopBits = num(c.stopBits, SERIAL_DEFAULTS.stopBits);
   // 1.5 stop bits exists only with 5 data bits on a PC UART; no USB adapter does it for 8.
   if (stopBits !== 1 && stopBits !== 2) return { ok: false, why: `stop bits ${quote(c.stopBits)} is not 1 or 2` };
-  const p = c.parity === undefined || c.parity === null || c.parity === '' ? 'none' : PARITY[String(c.parity).trim().toLowerCase()];
+  const given = c.parity;
+  const p = given === undefined || given === null || given === '' ? 'none'
+    : typeof given === 'number' || typeof given === 'string' ? PARITY.get(String(given).trim().toLowerCase()) : undefined;
   if (!p) return { ok: false, why: `parity ${quote(c.parity)} is not 0 (none), 1 (even) or 2 (odd)` };
   return { ok: true, settings: { baudRate, dataBits, stopBits, parity: p } };
 }

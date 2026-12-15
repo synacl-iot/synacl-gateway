@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { crc16, findReply, frameGapMs, readRequest, replyBits, replyLength, replyWords, writeRequest } from '../../src/drivers/modbus-rtu-frame.js';
 import {
   busSettings, findSerialPorts, isSerialPath, loadSerialLibrary, missingTtyGroup, readSerialSection, scanLinuxPorts,
-  serialErrorReason, settingsLabel, SERIAL_REASONS,
+  serialErrorReason, settingsLabel, shown, SERIAL_REASONS,
 } from '../../src/drivers/serial-port.js';
 import { DriverError } from '../../src/drivers/api.js';
 
@@ -132,6 +132,33 @@ test('busSettings: the platform\'s conn, verbatim', () => {
     assert.ok(r.why.length < 100);
   }
   assert.equal(settingsLabel({ baudRate: 19200, dataBits: 8, stopBits: 1, parity: 'even' }), '19200 8E1');
+});
+
+test('busSettings: nothing the platform can send reaches a lookup table\'s prototype or passes as a number', () => {
+  const big = 'x'.repeat(200_000);
+  for (const conn of [{ parity: 'constructor' }, { parity: '__proto__' }, { parity: 'toString' }, { parity: 'hasOwnProperty' }, { parity: [1] }, { parity: ['even'] },
+    { parity: {} }, { parity: true }, { parity: big }, { baudRate: '9600.0' }, { baudRate: '9.6e3' }, { baudRate: '0x2580' }, { baudRate: [9600] }, { baudRate: big },
+    { baudRate: { a: big } }, { baudRate: '1234567890123' }, { dataBits: [8] }, { dataBits: '8.0' }, { stopBits: [1] }, { stopBits: true }, { stopBits: '1.0' }]) {
+    const r = busSettings(conn);
+    assert.equal(r.ok, false, JSON.stringify(conn).slice(0, 60));
+    assert.ok(r.why.length < 120, `${JSON.stringify(conn).slice(0, 40)}: a reason of ${r.why.length} characters`);
+  }
+  assert.deepEqual(busSettings({ baudRate: ' 19200 ', parity: ' E ' }).settings, { baudRate: 19200, dataBits: 8, stopBits: 1, parity: 'even' });
+});
+
+test('shown: any value, as JSON, never longer than asked', () => {
+  assert.equal(shown('abc'), '"abc"');
+  assert.equal(shown(5), '5');
+  assert.equal(shown(null), 'null');
+  assert.equal(shown(undefined), 'undefined');
+  assert.equal(shown([1, 2]), '[1,2]');
+  assert.equal(shown('x'.repeat(100), 8), '"xxxxxxxx"…');
+  assert.equal(shown({ a: 'y'.repeat(100_000) }, 10), '{"a":"yyyy…');
+  assert.equal(shown(['z'.repeat(100_000)], 10).length, 11);
+  const loop = {};
+  loop.self = loop;
+  assert.equal(shown(loop), '[object Object]');
+  assert.equal(shown(10n), '10');
 });
 
 test('serialErrorReason: the binding\'s words on each system', () => {

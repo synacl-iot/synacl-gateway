@@ -5,35 +5,40 @@
 // conn: {modbusId = 1, baudRate = 9600, dataBits = 8, stopBits = 1, parity = 0 (0 none · 1 even ·
 //        2 odd), serialPort?, tickDuration (ms)}
 // tag:  {mbAddress (0-based protocol address, used as-is), registerType, mbFormat, mbWordOrder}
-// config.json: "serial": {"ports": {"main": {"path": "/dev/serial/by-id/usb-…", "timeoutMs": 1000}}}
+// config.json: "serial": {"ports": {"main": {"path": "/dev/serial/by-id/usb-…"}}}  (+ "timeoutMs")
 //
 // Which serial port is a LOCAL decision. config.json names the ports; a device can pick one of
 // those names with `conn.serialPort` and otherwise gets the only one. Nothing the platform sends
 // is ever used as a path, and `conn.port` (a TCP port left over from the shared form) is never read.
 // With no port set up, `rs485` is left out of the capability report and a device configured
-// earlier reads `serial/no_port`.
+// earlier reads `serial/no_port`. The path goes the other way just as little: reasons, write
+// results and log lines (the platform can read all three) say the port's NAME.
 //
 // One bus, one talker. A serial line carries one request at a time and RTU has no transaction
 // id, so every port has ONE queue with one transaction in flight: the receive buffer is thrown
 // away before each request, a reply is accepted only when unit, function, length and CRC match,
-// and the 3.5-character silence between frames is kept. A unit that stays silent costs its
-// device one reply timeout per round (two in the round it first goes silent), never the bus.
+// and the 3.5-character silence between frames is kept. A unit that left a request unanswered is
+// asked nothing else until its late reply has come and gone, or 5 × the timeout has passed — a
+// late reply would look like the answer to the next request (see createRtuBus). A dead unit
+// thus costs the line two timeouts when it goes silent and one per quarantine after that.
 // A timeout or a damaged reply does not close the port; it is reopened only when it fails or
 // disappears (retried on every read) or when the next device asks for other bus settings.
 //
 // Reads: holding → FC03, input → FC04, coil → FC01, discrete → FC02, one request per tag. Raw
 // values are published; scale factor and offset are applied by the platform. A failed read
-// leaves the value out. Writes: coil → FC05, holding → FC06, one item, never repeated on a
-// timeout. There is no FC15/16, no broadcast (unit 0), no bus scan.
+// leaves the value out. Writes: coil → FC05, holding → FC06, one item, never repeated; acked ok
+// only on the unit's own reply (an adapter's echo of the request is told apart), and a failed
+// one says whether it was not sent or may have been carried out. There is no FC15/16, no
+// broadcast (unit 0), no bus scan.
 //
 // Reasons: modbus/timeout · modbus/crc · modbus exception <n> (<name>) at <register> ·
 //   serial/no_port · serial/port_missing · serial/permission_denied · serial/busy ·
 //   serial/bad_settings · serial/unavailable · serial/error
 
 import { defineDriver, DriverError } from './api.js';
-import { wordCount, decodeWords, encodeRegisterWrite, exceptionName, registerLabel, READ_FUNCTION } from './modbus-codec.js';
+import { wordCount, decodeWords, encodeRegisterWrite, exceptionName, registerLabel } from './modbus-codec.js';
 import { findReply, frameGapMs, readRequest, replyBits, replyLength, replyWords, writeRequest } from './modbus-rtu-frame.js';
-import { busSettings, loadSerialLibrary, readSerialSection, serialErrorReason, serialReasonHelp, settingsLabel, SERIAL_REASONS, SERIAL_TIMEOUT } from './serial-port.js';
+import { busSettings, loadSerialLibrary, readSerialSection, serialErrorReason, serialReasonHelp, settingsLabel, shown, SERIAL_REASONS, SERIAL_TIMEOUT } from './serial-port.js';
 
 /** @typedef {import('../core/types.js').DriverContext} DriverContext */
 /** @typedef {import('../core/types.js').DeviceSpec} DeviceSpec */
@@ -54,11 +59,32 @@ const OPEN_TIMEOUT_MS = 5000;
 /** Received bytes kept while waiting for one reply: the longest frame is 256. */
 const RX_MAX = 512;
 
+/** A write waits this long for the line at most, counted from when the driver got it. The core gives up at 10 s. */
+const WRITE_DEADLINE_MS = 8000;
+/** Writes waiting on one port; one more is refused at once. */
+const MAX_QUEUED_WRITES = 8;
+/** A unit that left a request unanswered is asked nothing for 5 × the reply timeout, at most this. */
+const QUARANTINE_MAX_MS = 10_000;
+const EMPTY = Buffer.alloc(0);
+
 const sameSettings = (a, b) => a && b && a.baudRate === b.baudRate && a.dataBits === b.dataBits && a.stopBits === b.stopBits && a.parity === b.parity;
-const toInt = (v, fallback) => {
-  if (v === undefined || v === null || v === '') return fallback;
-  const n = typeof v === 'number' ? v : Number(v);
-  return Number.isInteger(n) ? n : NaN;
+/** A unit id from the platform: a whole number, or one written as plain decimal digits. */
+const unitIdOf = (v) => {
+  if (v === undefined || v === null || v === '') return 1;
+  if (typeof v === 'number') return Number.isInteger(v) ? v : NaN;
+  return typeof v === 'string' && /^\d{1,3}$/.test(v) ? Number(v) : NaN;
+};
+/** The register tables, looked up by a name the platform sent: a Map, so `constructor` finds nothing. */
+const TABLES = new Map([
+  ['coil', { read: 1, write: 5 }],
+  ['discrete', { read: 2 }],
+  ['holding', { read: 3, write: 6 }],
+  ['input', { read: 4 }],
+]);
+/** `hr40`, for a reason or a log line — from values the platform sent, so never longer than a label. */
+const labelOf = (registerType, address) => {
+  const at = Number.isInteger(address) ? String(address) : shown(address, 12);
+  return TABLES.has(registerType) ? registerLabel(registerType, at) : `register ${at}`;
 };
 
 /**
@@ -66,24 +92,49 @@ const toInt = (v, fallback) => {
  *
  * `request()` resolves with the reply frame. It rejects with a DriverError whose `code` is
  * `timeout` (silence), `crc` (bytes arrived, no intact reply), `port` (the port could not be
- * opened or failed; `reason` is a `serial/…` one), `cancelled` or `closed` — or with an error
- * carrying `modbusCode` when the unit answered with an exception.
+ * opened or failed; `reason` is a `serial/…` one), `busy` (too many writes waiting), `expired`
+ * (a write whose deadline passed before it could be sent), `cancelled` or `closed` — or with an
+ * error carrying `modbusCode` when the unit answered with an exception. `notSent` on the error
+ * means the request never went onto the line.
+ *
+ * What RTU cannot do, and what is done about it:
+ *
+ * - A reply carries no id, so a LATE reply looks like the answer to whatever is asked next. A
+ *   unit that left a request unanswered is therefore asked nothing else until that reply has
+ *   arrived and been thrown away, or 5 × the timeout (10 s at most) has passed: requests for it
+ *   fail at once as timeouts meanwhile, and the other units on the line are served as usual.
+ *   The one exception is the same request again, straight away (the retry): either reply to it
+ *   is a right answer, and the line then waits out the other one before asking that unit more.
+ * - The acknowledgement of a write is byte for byte the request, and so is what an adapter that
+ *   hears itself delivers. Whether this adapter does is learnt from reads, where the two differ.
+ *   Until it is known, a write is preceded by a one-item read of the same register: no reply to
+ *   that and the write is not sent. On an echoing adapter a write counts only when the frame
+ *   comes back twice.
  *
  * @param {Object} o
  * @param {string} o.path  The device path, from config.json only.
- * @param {string} [o.name]  The port's configured name, for log lines.
+ * @param {string} [o.name]  The port's configured name. Everything this bus logs or puts in an
+ *   error says the name and not the path: log lines and write results can leave the machine.
+ * @param {boolean} [o.showPath]  Say the path too (`sgw serial probe`, whose output stays local).
  * @param {number} [o.timeoutMs]  Silence allowed after a request has gone out.
  * @param {import('../core/types.js').Clock} o.clock
  * @param {import('../core/types.js').Logger} [o.log]
  * @param {() => {SerialPort: any}} [o.load]  The serial library (tests pass a simulated one).
  * @param {string} [o.platform]
  */
-export function createRtuBus({ path, name = '', timeoutMs = SERIAL_TIMEOUT.default, clock, log, load = loadSerialLibrary, platform = process.platform }) {
-  const where = name ? `port "${name}" (${path})` : `port ${path}`;
+export function createRtuBus({ path, name = '', showPath = false, timeoutMs = SERIAL_TIMEOUT.default, clock, log, load = loadSerialLibrary, platform = process.platform }) {
+  const local = showPath || !name;
+  const where = !name ? `port ${path}` : showPath ? `port "${name}" (${path})` : `port "${name}"`;
+  /** The system's own words name the path: say the port's name instead. */
+  const scrub = (text) => (local ? text : String(text).split(path).join(where));
+  const quarantineMs = Math.min(5 * timeoutMs, QUARANTINE_MAX_MS);
   /** @type {Array<any>} */
   const queue = [];
   let running = false;
   let closed = false;
+  let lastWasWrite = false;
+  /** @type {(() => void) | null} wakes the queue while it waits for a unit to come free */
+  let wakeFn = null;
   /** @type {any} the open SerialPort, or null */
   let port = null;
   /** @type {BusSettings|null} */
@@ -91,36 +142,101 @@ export function createRtuBus({ path, name = '', timeoutMs = SERIAL_TIMEOUT.defau
   /** @type {{onData: (chunk: Buffer) => void, fail: (err: Error) => void} | null} */
   let current = null;
   let lastIoAt = 0;
-  // An adapter that hears itself delivers every request back before the reply. Seen once on a
-  // read (where the two cannot be confused), it is then expected on writes too — whose reply is
-  // byte for byte the request, so without this a dead unit would look like it acknowledged.
-  let echoes = false;
+  // Does the adapter deliver our own requests back to us? null = not known. Learnt on every read
+  // (a read's reply never equals its request), kept when the port is reopened for other bus
+  // settings, forgotten when the port is lost: what is plugged in next may be another adapter.
+  /** @type {boolean|null} */
+  let echo = null;
   let lastOpenProblem = '';
   let warnedMixed = false;
-  // The request that last timed out, while it is still the latest thing sent. When the very
-  // next transaction repeats it and is answered, the answer may be the LATE reply to the first
-  // attempt — and then a second reply is still on its way, shaped exactly like the answer to
-  // whatever is asked next. The line is held until that reply would have come and gone.
-  // Only while that late reply could still come: one more timeout after the first ran out.
-  /** @type {string|null} */
-  let timedOutRequest = null;
-  let timedOutAt = 0;
-  let holdUntil = 0;
-  const warnedSlow = new Set();
-  const counters = { transactions: 0, opens: 0, maxInFlight: 0, inFlight: 0 };
+  /**
+   * Units that owe a reply. `out` are the requests they left unanswered; `soft` is set once the
+   * immediate retry was answered and one more reply may still arrive: requests then wait
+   * (until `softUntil`) instead of failing.
+   * @type {Map<number, {out: Array<{req: Buffer, sentAt: number, at: number, retried: boolean}>, soft: boolean, softUntil: number}>}
+   */
+  const owed = new Map();
+  let idleRx = EMPTY;
+  const warnedLate = new Set();
+  const counters = { transactions: 0, opens: 0, maxInFlight: 0, inFlight: 0, lateDiscarded: 0 };
 
   const portError = (err, what) => {
     if (err instanceof DriverError) return err;
     const reason = serialErrorReason(err, platform);
-    const detail = String(err?.message ?? err).split('\n')[0].slice(0, 160);
+    const detail = scrub(String(err?.message ?? err).split('\n')[0].slice(0, 160));
     return new DriverError(`${what} ${where}: ${detail}`, { reason, code: 'port', cause: err });
   };
+  const flagged = (err, flags) => Object.assign(err, flags);
+  const goneError = () => new DriverError(`${where} went away`, { reason: R.portMissing, code: 'port' });
+  const cancelledError = () => new DriverError('read cancelled', { code: 'cancelled' });
+  const expiredError = () => flagged(new DriverError(`the line on ${where} was busy until the write was too old to send`, { code: 'expired' }), { notSent: true });
   const sleep = (ms) => new Promise((resolve) => { clock.setTimeout(resolve, ms); });
+  const wake = () => { const f = wakeFn; wakeFn = null; f?.(); };
+  /** Sleep, but wake when a job arrives or a unit comes free. */
+  const nap = (ms) => new Promise((resolve) => {
+    const done = () => { clock.clearTimeout(t); if (wakeFn === done) wakeFn = null; resolve(undefined); };
+    const t = clock.setTimeout(done, ms);
+    wakeFn = done;
+  });
 
-  /** Close `p` without waiting on a port that will not answer. */
-  function drop(p) {
+  /** What unit `unit` still owes, or null (forgetting it once its quarantine has run out). */
+  function owing(unit, now) {
+    const u = owed.get(unit);
+    if (!u) return null;
+    const until = u.soft ? u.softUntil : u.out.length ? u.out[u.out.length - 1].at + quarantineMs : 0;
+    if (now >= until) { owed.delete(unit); return null; }
+    return u;
+  }
+
+  /** May `request` go out now? */
+  function gate(request, now, isWrite) {
+    const u = owing(request[0], now);
+    if (!u) return { go: true };
+    if (u.soft) return { waitUntil: u.softUntil };
+    const only = u.out.length === 1 ? u.out[0] : null;
+    if (!isWrite && only && !only.retried && only.req.equals(request) && now - only.at <= timeoutMs) return { go: true, retryOf: only };
+    return { refuse: true };
+  }
+
+  function lateSeen(unit) {
+    counters.lateDiscarded++;
+    if (warnedLate.has(unit) || warnedLate.size >= 64) return;
+    warnedLate.add(unit);
+    log?.warn(`modbus-rtu: unit ${unit} on ${where} answered after the reply timeout (${timeoutMs} ms). A late reply is thrown away, and nothing else is asked of `
+      + `that unit until it has passed, so its device reads ${MODBUS_RTU_REASONS.timeout} meanwhile. If the device is simply slow, raise "timeoutMs" for this port in config.json`);
+  }
+
+  /**
+   * Take the late replies of quarantined units out of `buf`: each one settles a request that
+   * unit owed. `skipUnit` is the unit being asked right now, whose frames are its answer.
+   */
+  function takeLate(buf, skipUnit) {
+    if (!owed.size || buf.length < 5) return buf;
+    let out = buf;
+    for (const [unit, u] of owed) {
+      if (unit === skipUnit) continue;
+      for (let found = true; found && u.out.length;) {
+        found = false;
+        for (let i = 0; i < u.out.length; i++) {
+          const r = findReply(out, u.out[i].req);
+          if (r.kind === 'pending') continue;
+          const len = r.kind === 'reply' ? r.frame.length : 5;
+          out = Buffer.concat([out.subarray(0, r.end - len), out.subarray(r.end)]);
+          u.out.splice(i, 1);
+          lateSeen(unit);
+          found = true;
+          break;
+        }
+      }
+      if (!u.out.length) { owed.delete(unit); wake(); }
+    }
+    return out;
+  }
+
+  /** Close `p` without waiting on a port that will not answer. `lost`: it failed under us. */
+  function drop(p, lost = false) {
     if (!p) return Promise.resolve();
-    if (port === p) { port = null; openSettings = null; echoes = false; }
+    if (port === p) { port = null; openSettings = null; if (lost) echo = null; }
     return new Promise((resolve) => {
       try {
         p.removeAllListeners?.('data');
@@ -143,22 +259,27 @@ export function createRtuBus({ path, name = '', timeoutMs = SERIAL_TIMEOUT.defau
     }
     p.on('error', (err) => {
       if (port !== p) return;
-      log?.debug(`modbus-rtu: ${where}: ${err?.message ?? err}`);
+      log?.debug(`modbus-rtu: ${where}: ${scrub(String(err?.message ?? err).slice(0, 160))}`);
       const failed = portError(err, 'error on');
-      drop(p);
+      drop(p, true);
       current?.fail(failed);
     });
     p.on('close', () => {
       if (port !== p) return; // we closed it ourselves
       port = null;
       openSettings = null;
-      echoes = false;
-      current?.fail(new DriverError(`${where} went away`, { reason: R.portMissing, code: 'port' }));
+      echo = null;
+      current?.fail(goneError());
     });
     p.on('data', (chunk) => {
       if (port !== p) return;
       lastIoAt = clock.now();
-      current?.onData(chunk); // bytes nobody asked for are dropped
+      if (current) { current.onData(chunk); return; }
+      // Nobody is waiting: only a quarantined unit's late reply is of any interest.
+      if (!owed.size) return;
+      idleRx = Buffer.concat([idleRx, chunk]);
+      if (idleRx.length > RX_MAX) idleRx = idleRx.subarray(idleRx.length - RX_MAX);
+      idleRx = takeLate(idleRx, -1);
     });
     await new Promise((resolve, reject) => {
       let settled = false;
@@ -186,7 +307,6 @@ export function createRtuBus({ path, name = '', timeoutMs = SERIAL_TIMEOUT.defau
     }
     port = p;
     openSettings = settings;
-    echoes = false;
     lastIoAt = clock.now();
     counters.opens++;
   }
@@ -196,20 +316,22 @@ export function createRtuBus({ path, name = '', timeoutMs = SERIAL_TIMEOUT.defau
     if (closed) throw new DriverError(`${where} closed`, { code: 'closed' });
     if (port && port.isOpen !== false && sameSettings(openSettings, settings)) return port;
     if (port) {
-      if (port.isOpen !== false && !sameSettings(openSettings, settings) && !warnedMixed) {
+      const ours = port.isOpen !== false;
+      if (ours && !sameSettings(openSettings, settings) && !warnedMixed) {
         warnedMixed = true;
         log?.warn(`modbus-rtu: devices on ${where} ask for different bus settings (${settingsLabel(/** @type {BusSettings} */ (openSettings))} and ${settingsLabel(settings)}); `
           + 'the port is reopened between them, which slows every read. Devices on one RS-485 line normally share one setting');
       }
-      await drop(port);
+      await drop(port, !ours);
     }
     try {
       await open(settings);
     } catch (err) {
+      echo = null;
       const reason = err?.reason ?? '';
       if (err?.code === 'port' && reason !== lastOpenProblem) {
         lastOpenProblem = reason;
-        log?.warn(`modbus-rtu: ${err.message} (${reason}): ${serialReasonHelp(reason, { platform, path })}`);
+        log?.warn(`modbus-rtu: ${err.message} (${reason}): ${serialReasonHelp(reason, { platform, path: where })}`);
       }
       throw err;
     }
@@ -228,33 +350,53 @@ export function createRtuBus({ path, name = '', timeoutMs = SERIAL_TIMEOUT.defau
     try { p.flush(() => resolve(undefined)); } catch { resolve(undefined); }
   });
 
-  async function transact(job) {
-    if (job.signal?.aborted) throw new DriverError('read cancelled', { code: 'cancelled' });
-    const p = await ensureOpen(job.settings);
-    if (!job.request) return undefined; // "can the port be opened" only
-    const request = job.request;
-    const held = holdUntil - clock.now();
-    if (held > 0) await sleep(held);
-    if (port !== p) throw new DriverError(`${where} went away`, { reason: R.portMissing, code: 'port' });
-    await flush(p);
-    const wait = frameGapMs(job.settings.baudRate) - (clock.now() - lastIoAt);
-    if (wait > 0) await sleep(wait);
-    if (port !== p) throw new DriverError(`${where} went away`, { reason: R.portMissing, code: 'port' });
-
+  /**
+   * One request and its reply on the open port.
+   * @param {any} p
+   * @param {any} job
+   * @param {Buffer} request
+   * @param {{req: Buffer, sentAt: number, at: number, retried: boolean}} [retryOf]  The unanswered
+   *   request this one repeats.
+   */
+  async function exchange(p, job, request, retryOf) {
+    const settings = job.settings;
+    const unit = request[0];
     const isRead = request[1] <= 4;
+    await flush(p);
+    idleRx = EMPTY;
+    const wait = frameGapMs(settings.baudRate) - (clock.now() - lastIoAt);
+    if (wait > 0) await sleep(wait);
+    if (port !== p) throw flagged(goneError(), { notSent: true });
+    // The last moment a write can still be held back.
+    if (!isRead && job.deadline !== undefined && clock.now() > job.deadline) throw expiredError();
+    if (job.signal?.aborted) throw flagged(cancelledError(), { notSent: true });
+
     // The reply timeout counts silence, so the time the bytes themselves take is added: at 300
     // baud a request and its reply are on the wire for half a second.
-    const wireMs = Math.ceil(((request.length + replyLength(request)) * 11 * 1000) / job.settings.baudRate);
-    const quietMs = Math.max(20, frameGapMs(job.settings.baudRate) * 4);
+    const wireMs = Math.ceil(((request.length + replyLength(request)) * 11 * 1000) / settings.baudRate);
+    const quietMs = Math.max(20, frameGapMs(settings.baudRate) * 4);
+    const sentAt = clock.now();
+    if (retryOf) retryOf.retried = true;
     counters.transactions++;
     counters.inFlight++;
     counters.maxInFlight = Math.max(counters.maxInFlight, counters.inFlight);
-    const repeatsTimedOut = timedOutRequest !== null && timedOutRequest === request.toString('hex') && clock.now() - timedOutAt <= timeoutMs + wireMs;
-    timedOutRequest = null;
+    let sawEcho = false;
+    /** The unit answered (a reply or an exception): what that says about echo and about what it owes. */
+    const answered = () => {
+      if (isRead) echo = sawEcho;
+      const u = owed.get(unit);
+      if (retryOf && u && u.out.includes(retryOf)) {
+        // Two requests went out and one reply came back. If it was the late reply to the first,
+        // the second is due after the same delay again: wait for it (it is thrown away on arrival).
+        const now = clock.now();
+        u.soft = true;
+        u.softUntil = Math.min(now + (sentAt - retryOf.sentAt) + Math.max(quietMs, timeoutMs / 2), now + quarantineMs);
+      }
+    };
     try {
       const frame = await new Promise((resolve, reject) => {
-        let rx = Buffer.alloc(0);
-        let unread = 0; // bytes that are not our own echo
+        let rx = EMPTY;
+        let unread = 0; // bytes that are neither our own echo nor another unit's late reply
         let done = false;
         let timer = null;
         let quiet = null;
@@ -269,16 +411,33 @@ export function createRtuBus({ path, name = '', timeoutMs = SERIAL_TIMEOUT.defau
         const damaged = () => new DriverError(`damaged reply on ${where}`, { reason: MODBUS_RTU_REASONS.crc, code: 'crc' });
         current = {
           onData(chunk) {
-            rx = Buffer.concat([rx, chunk]);
+            rx = takeLate(Buffer.concat([rx, chunk]), unit);
             if (rx.length > RX_MAX) rx = rx.subarray(rx.length - RX_MAX);
-            let view = rx;
-            if (view.length >= request.length && view.subarray(0, request.length).equals(request)) {
-              if (isRead) { echoes = true; view = view.subarray(request.length); } else if (echoes) view = view.subarray(request.length);
-            } else if (echoes && request.subarray(0, view.length).equals(view)) {
-              view = view.subarray(view.length); // the echo, still arriving
+            const arriving = echo !== false && rx.length < request.length && request.subarray(0, rx.length).equals(rx);
+            let r;
+            if (isRead) {
+              // Our own request, wherever it sits in what came back, is the adapter's echo.
+              const at = rx.indexOf(request);
+              if (at !== -1) sawEcho = true;
+              const view = at === -1 ? rx : rx.subarray(at + request.length);
+              unread = arriving ? 0 : view.length;
+              r = findReply(view, request);
+            } else if (echo === false) {
+              unread = rx.length;
+              r = findReply(rx, request);
+            } else {
+              // An echoing adapter: the first copy of the frame is our own, only a second one is
+              // the unit's. An exception differs from the request and counts wherever it is.
+              const first = findReply(rx, request);
+              if (first.kind === 'reply') {
+                const view = rx.subarray(first.end);
+                unread = view.length;
+                r = findReply(view, request);
+              } else {
+                unread = arriving ? 0 : rx.length;
+                r = first.kind === 'exception' ? first : { kind: 'pending', damaged: false };
+              }
             }
-            unread = view.length;
-            const r = findReply(view, request);
             if (r.kind === 'reply') { finish(resolve, r.frame); return; }
             if (r.kind === 'exception') {
               const err = new Error(`modbus exception ${r.code}`);
@@ -294,32 +453,35 @@ export function createRtuBus({ path, name = '', timeoutMs = SERIAL_TIMEOUT.defau
           fail(err) { finish(reject, err); },
         };
         timer = clock.setTimeout(() => {
-          finish(reject, unread > 0 ? damaged() : new DriverError(`no reply on ${where}`, { reason: MODBUS_RTU_REASONS.timeout, code: 'timeout' }));
+          const err = unread > 0 ? damaged() : new DriverError(`no reply on ${where}`, { reason: MODBUS_RTU_REASONS.timeout, code: 'timeout' });
+          finish(reject, flagged(err, { unanswered: true }));
         }, timeoutMs + wireMs);
         try {
           p.write(request, (err) => {
             if (!err) return;
             const failed = portError(err, 'cannot write to');
-            drop(p);
+            drop(p, true);
             finish(reject, failed);
           });
         } catch (err) {
           const failed = portError(err, 'cannot write to');
-          drop(p);
+          drop(p, true);
           finish(reject, failed);
         }
       });
-      if (repeatsTimedOut) {
-        holdUntil = clock.now() + timeoutMs + wireMs + quietMs;
-        if (!warnedSlow.has(request[0]) && warnedSlow.size < 64) {
-          warnedSlow.add(request[0]);
-          log?.warn(`modbus-rtu: unit ${request[0]} on ${where} answered only after a retry; if it is slower than the reply timeout (${timeoutMs} ms), `
-            + `raise "timeoutMs" for this port in config.json. The line is held for one timeout after such a retry so a late reply cannot be taken for the next answer`);
-        }
-      }
+      answered();
       return frame;
     } catch (err) {
-      if (err?.code === 'timeout') { timedOutRequest = request.toString('hex'); timedOutAt = clock.now(); }
+      if (err?.modbusCode !== undefined) answered();
+      else if (err?.unanswered) {
+        // The whole timeout passed without a reply: it may still come, shaped exactly like the
+        // answer to this unit's next request.
+        if (isRead && sawEcho) echo = true;
+        const u = owed.get(unit) ?? { out: [], soft: false, softUntil: 0 };
+        u.out.push({ req: request, sentAt, at: clock.now(), retried: false });
+        u.soft = false;
+        owed.set(unit, u);
+      }
       // Whatever is still arriving belongs to a request we have given up on.
       if ((err?.code === 'timeout' || err?.code === 'crc') && port === p) await flush(p);
       throw err;
@@ -329,11 +491,79 @@ export function createRtuBus({ path, name = '', timeoutMs = SERIAL_TIMEOUT.defau
     }
   }
 
+  async function transact(job) {
+    if (job.signal?.aborted) throw flagged(cancelledError(), { notSent: true });
+    if (job.deadline !== undefined && clock.now() > job.deadline) throw expiredError();
+    const opened = () => ensureOpen(job.settings).catch((err) => { throw flagged(err, { notSent: true }); });
+    let p = await opened();
+    if (!job.request) return undefined; // "can the port be opened" only
+    const request = job.request;
+    const unit = request[0];
+    let g = gate(request, clock.now(), job.write);
+    while (g.waitUntil !== undefined) { // normally waited out in the queue; here only if it began meanwhile
+      await nap(Math.max(1, g.waitUntil - clock.now()));
+      if (closed) throw new DriverError(`${where} closed`, { code: 'closed' });
+      g = gate(request, clock.now(), job.write);
+    }
+    if (g.refuse) {
+      throw flagged(new DriverError(`unit ${unit} on ${where} has not answered an earlier request`, { reason: MODBUS_RTU_REASONS.timeout, code: 'timeout' }), { quarantined: true, notSent: true });
+    }
+    if (port !== p) p = await opened();
+
+    if (job.write && echo === null) {
+      // The acknowledgement of a write is the request itself, and so is an adapter's echo: one
+      // copy proves nothing while it is not known whether this adapter echoes. A read of the
+      // same register settles it (its reply differs from the request) and shows the unit is there.
+      const pre = readRequest(unit, request[1] === 5 ? 1 : 3, request.readUInt16BE(2), 1);
+      try {
+        await exchange(p, { settings: job.settings, signal: job.signal }, pre);
+      } catch (err) {
+        if (err?.modbusCode === undefined) {
+          if (err?.code === 'timeout' || err?.code === 'crc') {
+            throw flagged(new DriverError(`unit ${unit} on ${where} did not answer a read before the write`, { reason: err.reason, code: err.code }), { notSent: true });
+          }
+          throw flagged(err, { notSent: true });
+        }
+      }
+      if (echo === null) throw flagged(new DriverError(`unit ${unit} on ${where} did not answer a read before the write`, { reason: MODBUS_RTU_REASONS.timeout, code: 'timeout' }), { notSent: true });
+      if (port !== p) throw flagged(goneError(), { notSent: true });
+    }
+    return exchange(p, job, request, g.retryOf);
+  }
+
+  /** The next job to run: its index, or how long until one can. */
+  function pick(now) {
+    let firstWrite = -1;
+    let firstRead = -1;
+    let earliest = Infinity;
+    for (const unit of [...owed.keys()]) owing(unit, now);
+    for (let i = 0; i < queue.length; i++) {
+      const j = queue[i];
+      const overdue = j.deadline !== undefined && now > j.deadline;
+      if (j.request && !j.signal?.aborted && !overdue) {
+        const u = owed.get(j.request[0]);
+        if (u?.soft) { // one more reply is due from this unit: its jobs wait, the rest go on
+          earliest = Math.min(earliest, u.softUntil, j.deadline ?? Infinity);
+          continue;
+        }
+      }
+      if (j.write) { if (firstWrite === -1) firstWrite = i; } else if (firstRead === -1) firstRead = i;
+    }
+    // A write goes ahead of the reads that are waiting, but never two in a row past a read.
+    if (firstWrite !== -1 && !(lastWasWrite && firstRead !== -1)) return { index: firstWrite };
+    if (firstRead !== -1) return { index: firstRead };
+    if (firstWrite !== -1) return { index: firstWrite };
+    return { waitMs: Math.max(1, earliest - now) };
+  }
+
   async function pump() {
     if (running) return;
     running = true;
-    while (queue.length) {
-      const job = queue.shift();
+    while (queue.length && !closed) {
+      const next = pick(clock.now());
+      if (next.index === undefined) { await nap(next.waitMs); continue; }
+      const [job] = queue.splice(next.index, 1);
+      lastWasWrite = Boolean(job.write);
       try {
         job.resolve(await transact(job));
       } catch (err) {
@@ -350,30 +580,36 @@ export function createRtuBus({ path, name = '', timeoutMs = SERIAL_TIMEOUT.defau
     timeoutMs,
     /**
      * Queue one transaction.
-     * @param {{settings: BusSettings, request?: Buffer, signal?: AbortSignal, first?: boolean}} job
-     *   Without `request` the port is only opened. `first` puts the job ahead of queued reads
-     *   (writes: a command should not wait behind a round of polling).
+     * @param {{settings: BusSettings, request?: Buffer, signal?: AbortSignal, write?: boolean, deadline?: number}} job
+     *   Without `request` the port is only opened. `write` marks an FC05/06 request: it goes
+     *   ahead of queued reads (a command should not wait behind a round of polling), is checked
+     *   against `deadline` (clock time) just before it is sent, and is refused when
+     *   MAX_QUEUED_WRITES are already waiting.
      * @returns {Promise<Buffer|undefined>}
      */
     request(job) {
       if (closed) return Promise.reject(new DriverError(`${where} closed`, { code: 'closed' }));
+      if (job.write && queue.filter((q) => q.write).length >= MAX_QUEUED_WRITES) {
+        return Promise.reject(flagged(new DriverError(`${MAX_QUEUED_WRITES} writes are already waiting on ${where}`, { code: 'busy' }), { notSent: true }));
+      }
       return new Promise((resolve, reject) => {
-        const item = { ...job, resolve, reject };
-        if (job.first) {
-          const at = queue.findIndex((q) => !q.first);
-          queue.splice(at === -1 ? queue.length : at, 0, item);
-        } else queue.push(item);
+        queue.push({ ...job, resolve, reject });
+        wake();
         pump();
       });
     },
     /** For tests and `status`: how busy the bus has been. */
-    stats: () => ({ ...counters, queued: queue.length, open: Boolean(port && port.isOpen !== false), settings: openSettings ? { ...openSettings } : null }),
+    stats: () => ({
+      ...counters, queued: queue.length, open: Boolean(port && port.isOpen !== false), settings: openSettings ? { ...openSettings } : null,
+      echo, quarantined: [...owed.keys()],
+    }),
     async close() {
       if (closed) return;
       closed = true;
       const gone = new DriverError(`${where} closed`, { code: 'closed' });
       for (const job of queue.splice(0)) job.reject(gone);
       current?.fail(gone);
+      wake();
       await drop(port);
     },
   };
@@ -381,7 +617,8 @@ export function createRtuBus({ path, name = '', timeoutMs = SERIAL_TIMEOUT.defau
 
 /**
  * The `serial` section, checked, with what is wrong logged once — at gateway start when the
- * registry calls `fromConfig`, else when the driver is created.
+ * registry calls `fromConfig`, else when the driver is created. Log lines say port names only:
+ * the gateway's log can be read from the platform (debug report, live tail), a path cannot.
  */
 function checkSection(options, { log, load, platform }) {
   const section = readSerialSection(options, { platform });
@@ -391,7 +628,7 @@ function checkSection(options, { log, load, platform }) {
   if (section.ports.length) {
     try {
       load();
-      log?.info(`modbus-rtu: serial port${section.ports.length === 1 ? '' : 's'} set up: ${section.ports.map((p) => `${p.name} (${p.path})`).join(', ')}`);
+      log?.info(`modbus-rtu: serial port${section.ports.length === 1 ? '' : 's'} set up: ${section.ports.map((p) => p.name).join(', ')}`);
     } catch (err) {
       unavailable = err instanceof DriverError ? err : new DriverError(String(err?.message ?? err), { reason: R.unavailable, code: 'unavailable' });
       log?.error(`modbus-rtu: ${unavailable.message}: RS-485 devices report ${R.unavailable}. Reinstall synacl-gateway without --omit=optional, or use the installer from synacl.com`);
@@ -400,12 +637,16 @@ function checkSection(options, { log, load, platform }) {
   return { ports: section.ports, unavailable };
 }
 
+/** A tag the unit ignores is asked again next round, then after a minute, then every five. */
+const IGNORED_TAG_BACKOFF_MS = [0, 60_000, 300_000];
+
 /**
  * Build the modbus-rtu driver.
- * @param {{load?: () => {SerialPort: any}, platform?: string}} [deps]  `load` returns the serial
- *   library; tests pass one whose SerialPort is a simulated bus.
+ * @param {{load?: () => {SerialPort: any}, platform?: string, writeDeadlineMs?: number, ignoredTagBackoffMs?: number[]}} [deps]
+ *   `load` returns the serial library; tests pass one whose SerialPort is a simulated bus, and
+ *   shorten the two waits.
  */
-export function createModbusRtuDriver({ load = loadSerialLibrary, platform = process.platform } = {}) {
+export function createModbusRtuDriver({ load = loadSerialLibrary, platform = process.platform, writeDeadlineMs = WRITE_DEADLINE_MS, ignoredTagBackoffMs = IGNORED_TAG_BACKOFF_MS } = {}) {
   return defineDriver({
     apiVersion: 1,
     name: 'modbus-rtu',
@@ -448,14 +689,15 @@ export function createModbusRtuDriver({ load = loadSerialLibrary, platform = pro
 
       /** Which configured port a device means, or why none. */
       function resolvePort(conn) {
-        const wanted = typeof conn.serialPort === 'string' ? conn.serialPort.trim() : '';
+        const asked = conn.serialPort;
         const names = checked.ports.map((p) => p.name);
         if (!checked.ports.length) return { problem: R.noPort, detail: 'no serial port is set up on this gateway (run "sgw serial add <path>")' };
-        if (wanted) {
-          const found = checked.ports.find((p) => p.name === wanted);
+        if (asked !== undefined && asked !== null && asked !== '') {
           // The name came from the platform: only repeat it when it is shaped like one.
-          const shown = /^[a-z0-9_-]{1,32}$/.test(wanted) ? `"${wanted}"` : 'a name';
-          return found ? { port: found } : { problem: R.noPort, detail: `it asks for serial port ${shown}, which is not set up here (set up: ${names.join(', ')})` };
+          const wanted = typeof asked === 'string' ? asked.trim() : null;
+          const found = wanted === null ? undefined : checked.ports.find((p) => p.name === wanted);
+          const said = wanted !== null && /^[a-z0-9_-]{1,32}$/.test(wanted) ? `"${wanted}"` : 'a name';
+          return found ? { port: found } : { problem: R.noPort, detail: `it asks for serial port ${said}, which is not set up here (set up: ${names.join(', ')})` };
         }
         if (checked.ports.length === 1) return { port: checked.ports[0] };
         return { problem: R.noPort, detail: `this gateway has ${names.length} serial ports (${names.join(', ')}) and the device does not say which` };
@@ -478,13 +720,14 @@ export function createModbusRtuDriver({ load = loadSerialLibrary, platform = pro
 
       /** @param {any} h @param {TagSpec} tag @param {AbortSignal} [signal] */
       async function readTag(h, tag, signal) {
-        const fc = READ_FUNCTION[tag.registerType];
-        if (!fc) throw new DriverError(`unknown register type "${String(tag.registerType).slice(0, 32)}"`, { code: 'config' });
+        const table = TABLES.get(tag.registerType);
+        if (!table) throw new DriverError(`unknown register type ${shown(tag.registerType, 24)}`, { code: 'config' });
+        const fc = table.read;
         const bits = fc <= 2;
         const count = bits ? 1 : wordCount(tag.mbFormat);
         const addr = tag.mbAddress ?? 0;
         if (!Number.isInteger(addr) || addr < 0 || addr + count - 1 > 65535) {
-          throw new DriverError(`address ${JSON.stringify(addr)} is outside 0..65535`, { code: 'config' });
+          throw new DriverError(`address ${shown(addr, 24)} is outside 0..65535`, { code: 'config' });
         }
         const frame = await h.bus.request({ settings: h.settings, request: readRequest(h.unitId, fc, addr, count), signal });
         if (bits) return replyBits(frame, 1)[0];
@@ -505,14 +748,22 @@ export function createModbusRtuDriver({ load = loadSerialLibrary, platform = pro
         /** @param {DeviceSpec} device */
         async open(device) {
           const conn = device.conn && typeof device.conn === 'object' ? device.conn : {};
-          const h = { id: device.id, bus: null, unitId: 1, settings: null, problem: null, closed: false, lastSummary: '', silent: false };
+          const h = {
+            id: device.id, bus: null, unitId: 1, settings: null, problem: null, closed: false, lastSummary: '',
+            /** The unit said nothing at all in the last round that asked it. */
+            silent: false,
+            /** It answered something in the last round that asked it. */
+            alive: false,
+            /** Tags that got no answer while the unit answered others. @type {Map<string, {fails: number, nextAt: number}>} */
+            ignored: new Map(),
+          };
           const fail = (reason, detail) => { h.problem = { reason: String(reason).slice(0, 128), detail }; return h; };
 
           // A device that cannot work still opens: every read then says why, in the device's
           // status, instead of the gateway retrying an open that can only fail the same way.
-          const unitId = toInt(conn.modbusId, 1);
+          const unitId = unitIdOf(conn.modbusId);
           // 0 is the broadcast address: every unit on the line would act on a write and none replies.
-          if (!(unitId >= 1 && unitId <= 247)) return fail(`modbusId ${JSON.stringify(conn.modbusId ?? null).slice(0, 24)} is not a unit id (1..247)`, 'the unit id must be 1 to 247');
+          if (!(unitId >= 1 && unitId <= 247)) return fail(`modbusId ${shown(conn.modbusId ?? null, 24)} is not a unit id (1..247)`, 'the unit id must be a whole number from 1 to 247');
           h.unitId = unitId;
           const s = busSettings(conn);
           if (!s.ok) return fail(R.badSettings, s.why);
@@ -529,20 +780,29 @@ export function createModbusRtuDriver({ load = loadSerialLibrary, platform = pro
          * @param {{reason?: 'interval'|'once', signal?: AbortSignal}} [opts]
          * @returns {Promise<ReadResult>}
          */
-        async read(h, tags, { signal } = {}) {
+        async read(h, tags, { signal, reason: why } = {}) {
           if (h.closed) return { values: {}, reachable: false, reason: 'device closed' };
           if (h.problem) {
             note(h, h.problem.reason, `${h.problem.detail} (${h.problem.reason})`, '');
             const errors = Object.fromEntries(tags.map((t) => [t.name, h.problem.reason]));
             return { values: {}, reachable: false, reason: h.problem.reason, ...(tags.length ? { errors } : {}) };
           }
+          const TIMEOUT = MODBUS_RTU_REASONS.timeout;
           const values = {};
           const errors = {};
           let answered = 0;
+          /** Tags the unit refused with an exception: no value, but it is there. */
+          let refused = 0;
           let portFailure = null;
-          let gaveUp = null; // 'modbus/timeout' or 'modbus/crc' once a tag failed every attempt
+          /** Tags that were asked and got no intact answer this round, and the reason of the first. */
+          let unanswered = 0;
+          let unansweredReason = null;
+          /** The unit owes a late reply: nothing may be asked of it (the bus says so at once). */
+          let quarantined = false;
           let firstException = null;
           let firstOther = null;
+          const timedOut = [];
+          const answeredTags = [];
 
           if (tags.length === 0) {
             // Nothing to read, but reachability still means something: does the port open?
@@ -554,27 +814,43 @@ export function createModbusRtuDriver({ load = loadSerialLibrary, platform = pro
             }
           }
 
-          // A unit that said nothing at all last round gets one attempt per round, not two: it is
-          // asked again every round anyway, and each attempt holds the line for a full timeout.
-          const attempts = h.silent ? 1 : 2;
+          // A tag the unit ignored before goes last and gets one attempt, and after two rounds
+          // of that only now and then: every unanswered request closes the unit for a while.
+          const startedAt = clock.now();
+          // (A tag someone asked for by hand, "read now", is asked.)
+          const first = [];
+          const last = [];
+          let notAsked = 0;
           for (const tag of tags) {
+            const ig = h.ignored.get(tag.name);
+            if (!ig) first.push(tag);
+            else if (startedAt >= ig.nextAt || why === 'once') last.push(tag);
+            else { errors[tag.name] = TIMEOUT; notAsked++; }
+          }
+
+          for (const tag of [...first, ...last]) {
             if (signal?.aborted) { errors[tag.name] = 'read cancelled'; continue; }
             if (portFailure) { errors[tag.name] = portFailure; continue; }
-            // A unit that let one tag fail twice will not answer the next: skipping keeps one
-            // dead device from holding the shared line for tags × 2 × timeout.
-            if (gaveUp) { errors[tag.name] = 'skipped: the device did not answer an earlier tag'; continue; }
-            const label = registerLabel(tag.registerType, tag.mbAddress ?? 0);
+            if (quarantined) { errors[tag.name] = TIMEOUT; continue; }
+            // Two tags without an answer: the unit is gone, not one register. Stop holding the line.
+            if (unanswered >= 2) { errors[tag.name] = 'skipped: the device did not answer earlier tags'; continue; }
+            const label = labelOf(tag.registerType, tag.mbAddress ?? 0);
+            // One retry — but not for a unit that said nothing last round, not for a tag it
+            // ignored before, and not once another tag went unanswered this round.
+            const attempts = h.silent || h.ignored.has(tag.name) || unanswered > 0 ? 1 : 2;
             let lastErr;
             for (let attempt = 0; attempt < attempts; attempt++) {
               try {
                 const v = await readTag(h, tag, signal);
                 answered++;
+                answeredTags.push(tag.name);
                 lastErr = undefined;
-                if (v === undefined) errors[tag.name] = `${label}: ${tag.mbFormat} value is not a finite number (NaN or infinity)`;
+                if (v === undefined) errors[tag.name] = `${label}: ${shown(tag.mbFormat, 12)} value is not a finite number (NaN or infinity)`;
                 else values[tag.name] = v;
                 break;
               } catch (err) {
                 lastErr = err;
+                if (err?.quarantined) break;
                 const kind = err instanceof DriverError && err.code === 'config' ? 'config' : classify(err, label).kind;
                 // One retry for silence or a damaged reply — not for answers that would repeat
                 // themselves (an exception, bad config) or when the port itself failed.
@@ -590,21 +866,50 @@ export function createModbusRtuDriver({ load = loadSerialLibrary, platform = pro
             }
             const c = classify(lastErr, label);
             errors[tag.name] = c.reason;
-            if (c.kind === 'port') portFailure = c.reason;
-            else if (c.kind === 'timeout' || c.kind === 'crc') gaveUp = c.reason;
-            else if (c.kind === 'exception') firstException ??= c.reason;
-            else if (c.kind !== 'cancelled') firstOther ??= c.reason;
+            if (lastErr.quarantined) quarantined = true;
+            else if (c.kind === 'port') portFailure = c.reason;
+            else if (c.kind === 'timeout' || c.kind === 'crc') {
+              unanswered++;
+              unansweredReason ??= c.reason;
+              if (c.kind === 'timeout') timedOut.push(tag.name);
+            } else if (c.kind === 'exception') {
+              refused++;
+              answeredTags.push(tag.name);
+              firstException ??= c.reason;
+            } else if (c.kind !== 'cancelled') firstOther ??= c.reason;
           }
 
-          const reachable = answered > 0;
-          h.silent = !reachable && gaveUp === MODBUS_RTU_REASONS.timeout;
+          const heard = answered + refused;
+          const asked = heard + unanswered > 0;
+          if (asked && why === 'once') {
+            // One tag read by hand says too little about the unit to change how it is polled.
+            for (const name of answeredTags) h.ignored.delete(name);
+          } else if (asked) {
+            h.alive = answered > 0;
+            h.silent = heard === 0 && unansweredReason === TIMEOUT;
+            for (const name of answeredTags) h.ignored.delete(name);
+            if (heard === 0) h.ignored.clear(); // the unit is silent, not one register
+            else {
+              const now = clock.now();
+              for (const name of timedOut) {
+                const fails = (h.ignored.get(name)?.fails ?? 0) + 1;
+                if (fails === 2) log.warn(`${who(h)}: tag ${shown(name, 48)} gets no answer while the unit answers its other tags. Its register may not exist on this device; it is asked again in a minute, then every five`);
+                h.ignored.set(name, { fails, nextAt: now + ignoredTagBackoffMs[Math.min(fails, ignoredTagBackoffMs.length) - 1] });
+              }
+            }
+          }
+          // A round in which nothing could be asked because the unit owes a late reply says
+          // nothing new about it: it stays as reachable as the last round that asked found it.
+          const held = !asked && (quarantined || notAsked > 0) && !portFailure && !signal?.aborted;
+          const reachable = held ? h.alive : answered > 0;
           /** @type {ReadResult} */
           const res = { values, reachable };
-          if (!reachable) res.reason = portFailure ?? gaveUp ?? firstException ?? firstOther ?? 'no tag could be read';
+          if (!reachable) res.reason = portFailure ?? unansweredReason ?? (quarantined || notAsked ? TIMEOUT : null) ?? firstException ?? firstOther ?? 'no tag could be read';
           const failed = Object.keys(errors);
           if (failed.length) res.errors = errors;
-          // A read cut short by its deadline says nothing about the device: do not log it as a change.
-          if (!signal?.aborted) {
+          // A read cut short by its deadline, or one that could not ask, says nothing about the
+          // device: do not log it as a change.
+          if (!signal?.aborted && !held) {
             const summary = failed.length ? `${failed.length}/${tags.length} tags failed (${errors[failed[0]]})` : 'ok';
             note(h, summary, failed.length ? summary : '', `all ${tags.length} tags read again`);
           }
@@ -614,45 +919,59 @@ export function createModbusRtuDriver({ load = loadSerialLibrary, platform = pro
         /**
          * @param {any} h
          * @param {WriteOp} op
+         * @param {{signal?: AbortSignal}} [opts]  The core passes none today; honoured if it does.
          * @returns {Promise<WriteResult>}
          */
-        async write(h, op) {
+        async write(h, op, { signal } = {}) {
+          const received = clock.now();
           if (h.closed) return { ok: false, error: 'device closed' };
           if (op?.kind !== 'modbus') return { ok: false, error: 'actuator writes are not supported for protocol "rs485"' };
           if (h.problem) return { ok: false, error: `${h.problem.reason}: ${h.problem.detail}`.slice(0, 256) };
           const addr = op.address;
-          if (!Number.isInteger(addr) || addr < 0 || addr > 65535) return { ok: false, error: `address ${JSON.stringify(addr)} is outside 0..65535` };
+          if (!Number.isInteger(addr) || addr < 0 || addr > 65535) return { ok: false, error: `address ${shown(addr, 24)} is outside 0..65535` };
+          const table = TABLES.get(op.registerType);
+          if (!table) return { ok: false, error: `register type ${shown(op.registerType, 24)} cannot be written; only coil and holding can` };
+          if (!table.write) return { ok: false, error: `${op.registerType} registers are read-only; only coil and holding can be written` };
           const label = registerLabel(op.registerType, addr);
           let request;
           let value;
-          if (op.registerType === 'coil') {
-            if (typeof op.value !== 'number' || !Number.isFinite(op.value)) return { ok: false, error: `value ${JSON.stringify(op.value)} is not a number` };
-            value = op.value !== 0 ? 1 : 0;
+          if (table.write === 5) {
+            // On or off, said exactly: "any non-zero number" would switch a coil on for 0.0001.
+            if (op.value === 1 || op.value === true) value = 1;
+            else if (op.value === 0 || op.value === false) value = 0;
+            else return { ok: false, error: `value ${shown(op.value, 24)} cannot be written to a coil: it must be 0 or 1` };
             request = writeRequest(h.unitId, 5, addr, value === 1); // FC05
-          } else if (op.registerType === 'holding') {
+          } else {
+            if (typeof op.value !== 'number') return { ok: false, error: `value ${shown(op.value, 24)} cannot be written to a holding register: it must be an integer from -32768 to 65535` };
             const enc = encodeRegisterWrite(op.value);
             if (!enc.ok) return { ok: false, error: enc.error };
             value = op.value;
             request = writeRequest(h.unitId, 6, addr, enc.word); // FC06
-          } else {
-            return { ok: false, error: `${op.registerType} registers are read-only; only coil and holding can be written` };
           }
-          const target = `${h.bus.where} unit ${h.unitId}`;
+          // The port's NAME: this text is the write's result on the platform.
+          const target = `unit ${h.unitId} on ${h.bus.where}`;
+          const unsure = 'the write may or may not have been carried out';
           try {
             // Sent once. A write that timed out may still have been carried out, so it is never
             // repeated here: the platform shows the failure and a person decides.
-            const frame = await h.bus.request({ settings: h.settings, request, first: true });
+            const frame = await h.bus.request({ settings: h.settings, request, write: true, deadline: received + writeDeadlineMs, signal });
             if (!frame.equals(request)) throw new DriverError(`the unit acknowledged something else than ${label}=${value}`, { code: 'mismatch' });
-            log.info(`modbus-rtu: wrote ${label}=${value} on ${target} (device ${h.id})`);
+            log.info(`modbus-rtu: wrote ${label}=${value} to ${target} (device ${h.id})`);
             return { ok: true, value };
           } catch (err) {
             const c = classify(err, label);
-            const error = c.kind === 'timeout' ? `no reply from ${target} writing ${label} (modbus/timeout)`
-              : c.kind === 'crc' ? `a damaged reply from ${target} writing ${label} (modbus/crc): the write may or may not have been carried out`
-                : c.kind === 'port' ? `${c.reason}: ${serialReasonHelp(c.reason, { platform, path: h.bus.path })}`
-                  : c.kind === 'cancelled' ? 'the gateway is closing this device'
-                    : c.reason;
-            log.warn(`modbus-rtu: write ${label}=${value} on ${target} failed: ${error}`);
+            const notSent = `${label}=${value} was not sent`;
+            let error;
+            if (err?.code === 'busy') error = `bus busy: ${err.message}; ${notSent}`;
+            else if (err?.code === 'expired') error = `bus busy: ${h.bus.where} was not free within ${writeDeadlineMs / 1000} s; ${notSent}`;
+            else if (err?.quarantined) error = `${target} has not answered earlier requests; ${notSent} (${c.reason})`;
+            else if (err?.notSent && (c.kind === 'timeout' || c.kind === 'crc')) error = `${c.kind === 'timeout' ? 'no reply' : 'a damaged reply'} from ${target} to a read of ${label} made first; ${notSent} (${c.reason})`;
+            else if (c.kind === 'timeout') error = `no reply from ${target} after writing ${label} (${c.reason}): ${unsure}`;
+            else if (c.kind === 'crc') error = `a damaged reply from ${target} after writing ${label} (${c.reason}): ${unsure}`;
+            else if (c.kind === 'port') error = `${c.reason}: ${serialReasonHelp(c.reason, { platform, path: h.bus.where })}; ${err?.notSent ? notSent : unsure}`;
+            else if (c.kind === 'cancelled') error = `the gateway is closing this device${err?.notSent ? `; ${notSent}` : ''}`;
+            else error = c.reason;
+            log.warn(`modbus-rtu: write ${label}=${value} to ${target} failed: ${error}`);
             return { ok: false, error };
           }
         },

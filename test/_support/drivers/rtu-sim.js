@@ -117,9 +117,10 @@ export function createRtuSim() {
       setImmediate(() => { this.emit('close', null); cb?.(null); });
     }
 
+    // tcflush: bytes the system holds and has not handed over yet are gone.
     flush(cb) {
       const line = ports.get(this.path);
-      if (line) { line.flushes++; line.pendingRx = []; }
+      if (line) line.pendingRx = [];
       setImmediate(() => cb?.(null));
     }
 
@@ -131,10 +132,23 @@ export function createRtuSim() {
       // The line is busy from a request until its reply has been delivered (or a unit's delay
       // has passed in silence): a second request inside that window is a collision.
       if (line.busy) line.collisions++;
-      line.sent.push({ bytes, settings: { ...this.settings }, at: Date.now() });
+      const now = performance.now();
+      // `idleMs`: how long the line had been silent, in both directions, when this went out.
+      line.sent.push({ bytes, settings: { ...this.settings }, at: Date.now(), idleMs: line.lastByteAt === null ? Infinity : now - line.lastByteAt });
+      line.lastByteAt = now;
       setImmediate(() => cb?.(null));
-      const deliver = (buf) => { if (this.isOpen && line.holder === this) this.emit('data', buf); };
-      if (line.echo) setImmediate(() => deliver(bytes));
+      const deliver = (buf) => {
+        line.lastByteAt = performance.now();
+        if (this.isOpen && line.holder === this) this.emit('data', buf);
+      };
+      // Bytes that were waiting in the system's buffer are read ahead of anything newer. A
+      // driver that did not flush before asking gets them as if they were the reply.
+      if (line.pendingRx.length) {
+        const stale = Buffer.concat(line.pendingRx);
+        line.pendingRx = [];
+        setImmediate(() => deliver(stale));
+      }
+      if (line.echo) setImmediate(() => deliver(line.echoNoise ? Buffer.concat([Buffer.from(line.echoNoise), bytes]) : bytes));
       const unit = line.units.get(bytes[0]);
       if (!unit) return;
       const fc = bytes[1];
@@ -170,9 +184,15 @@ export function createRtuSim() {
      */
     addPort(path, units = {}) {
       const line = {
-        path, present: true, holder: null, openError: null, writeError: null, refuse: null, echo: false, busy: false,
+        path, present: true, holder: null, openError: null, writeError: null, refuse: null, busy: false,
+        /** The adapter hears itself: every request comes back, `echoNoise` bytes ahead of it. */
+        echo: false, echoNoise: null,
         units: new Map(Object.entries(units).map(([id, u]) => [Number(id), u])),
-        opens: [], sent: [], flushes: 0, collisions: 0, pendingRx: [],
+        opens: [], sent: [], collisions: 0, lastByteAt: null,
+        /** Received bytes the system holds that nobody has read: see `inject`. */
+        pendingRx: [],
+        /** Leave bytes in the system's receive buffer, as a reply that came when nobody listened. */
+        inject(bytes) { line.pendingRx.push(Buffer.from(bytes)); },
       };
       ports.set(path, line);
       return line;
