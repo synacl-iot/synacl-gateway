@@ -28,7 +28,7 @@
 //
 // Reasons: modbus/timeout · modbus/crc · modbus exception <n> (<name>) at <register> ·
 //   serial/no_port · serial/port_missing · serial/permission_denied · serial/busy ·
-//   serial/bad_settings · serial/unavailable
+//   serial/bad_settings · serial/unavailable · serial/error
 
 import { defineDriver, DriverError } from './api.js';
 import { wordCount, decodeWords, encodeRegisterWrite, exceptionName, registerLabel, READ_FUNCTION } from './modbus-codec.js';
@@ -166,7 +166,7 @@ export function createRtuBus({ path, name = '', timeoutMs = SERIAL_TIMEOUT.defau
         if (settled) return;
         settled = true;
         try { p.close(() => {}); } catch { /* never opened */ }
-        reject(new DriverError(`opening ${where} did not finish within ${OPEN_TIMEOUT_MS} ms`, { reason: R.portMissing, code: 'port' }));
+        reject(new DriverError(`opening ${where} did not finish within ${OPEN_TIMEOUT_MS} ms`, { reason: R.error, code: 'port' }));
       }, OPEN_TIMEOUT_MS);
       const done = (err) => {
         if (settled) {

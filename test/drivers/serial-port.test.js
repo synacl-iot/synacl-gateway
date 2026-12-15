@@ -151,7 +151,8 @@ test('serialErrorReason: the binding\'s words on each system', () => {
     ['Invalid stop bits setting 3', 'linux', R.badSettings],
     ['Open (SetCommState): The parameter is incorrect', 'win32', R.badSettings],
     ['Error: Inappropriate ioctl for device, cannot open /etc/hosts', 'linux', R.badSettings],
-    ['something nobody has seen', 'linux', R.portMissing],
+    ['something nobody has seen', 'linux', R.error],
+    ['Opening COM3: Unknown error code 31', 'win32', R.error],
   ];
   for (const [message, platform, want] of cases) assert.equal(serialErrorReason(new Error(message), platform), want, message);
   assert.equal(serialErrorReason(Object.assign(new Error('open failed'), { code: 'EACCES' }), 'linux'), R.permissionDenied);

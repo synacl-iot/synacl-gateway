@@ -309,7 +309,7 @@ export function createSerialCommand(deps = {}) {
         result.error = 'a reply arrived damaged';
         hint = 'Usually the wrong baud rate or parity; on a long line, missing termination or two devices with the same unit id.';
       } else {
-        result.reason = err?.reason ?? R.portMissing;
+        result.reason = err?.reason ?? R.error;
         result.error = String(err?.message ?? err);
         hint = serialReasonHelp(result.reason, { platform: d.platform, path: port.path });
         if (result.reason === R.busy) hint += '. If the gateway is running, stop it for the test.';

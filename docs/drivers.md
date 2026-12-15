@@ -268,11 +268,12 @@ The device is **reachable when at least one tag answered** in the last read. Oth
 | Reason | Meaning | Fix |
 |---|---|---|
 | `serial/no_port` | No serial port is set up in `config.json`, the device names one that is not there, or the gateway has several and the device does not say which. | `sgw serial add <path>`, then restart; or pick the port on the device in the app. The gateway's log names the ports that are set up. |
-| `serial/port_missing` | The path is not there: the adapter is unplugged, or `/dev/ttyUSB0` became another number. Also any failure to open that fits none of the reasons below (the log line carries the system's own words). | Plug it in; use the `/dev/serial/by-id/…` path. Reading resumes by itself. |
+| `serial/port_missing` | The path is not there: the adapter is unplugged, or `/dev/ttyUSB0` became another number. | Plug it in; use the `/dev/serial/by-id/…` path. Reading resumes by itself. |
 | `serial/permission_denied` | This user may not open the port. | [Join the port's group](#permission-to-open-the-port-linux) and restart the service. |
 | `serial/busy` | Another program has the port open. On Windows this is what `Access denied` on a COM port means. | Close the other program; `sudo systemctl disable --now ModemManager` if it grabs USB serial devices. |
 | `serial/bad_settings` | Baud rate, data bits, stop bits or parity that are not valid (stop bits `1.5` included) or that the adapter refused. | Fix the device's settings in the app. |
 | `serial/unavailable` | The serial library did not load on this machine. It is an optional dependency with a native part. | Install without `--omit=optional`, or use the installer from synacl.com; `sgw doctor` shows the cause. |
+| `serial/error` | The system refused to open or use the port for a reason that is none of the above, or the open did not finish within 5 s. | The gateway's log has the system's own words (`modbus-rtu: cannot open port "main" (…): …`); `sgw doctor` tries the port too. The open is retried on every read. |
 | `modbus/timeout` | The port is fine and the unit said nothing. The platform raises its own `modbus/timeout` event for this. | Wiring first (A and B swapped is the usual cause), then the unit id, then baud rate and parity. `sgw serial probe` tests one read. |
 | `modbus/crc` | Bytes arrived but no intact reply: a wrong CRC, or a reply cut short. | Usually the wrong baud rate or parity. On a long line: missing termination, or two devices with the same unit id answering at once. |
 | `modbus exception <n> (<name>) at <register>` | The device answered with an exception, e.g. `modbus exception 2 (illegal data address) at hr40`. Same wording as Modbus TCP. | Check the address, register type and format against the device's register map. |

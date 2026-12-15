@@ -21,6 +21,7 @@ export const SERIAL_REASONS = Object.freeze({
   busy: 'serial/busy',
   badSettings: 'serial/bad_settings',
   unavailable: 'serial/unavailable',
+  error: 'serial/error',
 });
 export const SERIAL_TIMEOUT = Object.freeze({ min: 100, max: 10_000, default: 1000 });
 /** Bus settings when a device's conn leaves one out — the reference firmware's. */
@@ -160,9 +161,8 @@ export function serialErrorReason(err, platform = process.platform) {
   if (/permission denied|operation not permitted|\bEACCES\b|\bEPERM\b/i.test(text)) return R.permissionDenied;
   if (/no such file|no such device|not configured|file not found|does not exist|invalid handle|\bENOENT\b|\bENODEV\b|\bENXIO\b/i.test(text)) return R.portMissing;
   if (/baud|data ?bits|stop ?bits|parity|invalid argument|parameter is incorrect|inappropriate ioctl|not supported|not a typewriter|\bEINVAL\b|\bENOTTY\b/i.test(text)) return R.badSettings;
-  // No listed reason fits an unknown refusal; "the path is gone" is the closest true statement
-  // (the port cannot be used), and the log line carries the system's own words.
-  return R.portMissing;
+  // A refusal that is none of the above: said as such, with the system's own words in the log.
+  return R.error;
 }
 
 /** One sentence per reason, for `sgw serial`, `doctor` and the log. */
@@ -176,6 +176,7 @@ export function serialReasonHelp(reason, { platform = process.platform, path = '
     case R.busy: return `another program has ${path || 'the port'} open (only one can use a serial port)`;
     case R.badSettings: return 'the adapter refused these bus settings (baud rate, data bits, stop bits, parity)';
     case R.unavailable: return 'the serial port library did not load on this machine';
+    case R.error: return `the system refused to open ${path || 'the port'} for a reason this gateway does not know; the gateway log has its words`;
     case R.noPort: return 'no serial port is set up: run "sgw serial add <path>"';
     default: return String(reason);
   }
@@ -202,7 +203,7 @@ export async function checkSerialOpen(path, { load = loadSerialLibrary, platform
     const done = (r) => { if (!settled) { settled = true; clearTimeout(timer); resolve(r); } };
     const timer = setTimeout(() => {
       try { port.close(() => {}); } catch { /* never opened */ }
-      done({ ok: false, reason: R.portMissing, detail: `opening it did not finish within ${timeoutMs} ms` });
+      done({ ok: false, reason: R.error, detail: `opening it did not finish within ${timeoutMs} ms` });
     }, timeoutMs);
     try {
       port.open((err) => {

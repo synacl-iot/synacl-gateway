@@ -480,6 +480,10 @@ test('open refusals: permission denied, busy, a write that fails', async () => {
   assert.match(log.text(), /add it to the port's group \(usually dialout\)/);
   line.openError = 'Error Resource temporarily unavailable Cannot lock port';
   assert.equal((await read(drv, h, device)).reason, 'serial/busy');
+  // A refusal nobody has a name for: serial/error, with the system's words in the log.
+  line.openError = 'Error: Input/output error, cannot open /dev/ttySIM0';
+  assert.equal((await read(drv, h, device)).reason, 'serial/error');
+  assert.match(log.text(), /warn modbus-rtu: cannot open port "main" \(\/dev\/ttySIM0\): Error: Input\/output error, cannot open \/dev\/ttySIM0 \(serial\/error\)/);
   line.openError = null;
   assert.deepEqual((await read(drv, h, device)).values, { a: 65534 });
   // The adapter fails under us: the port is dropped and opened again next round.
