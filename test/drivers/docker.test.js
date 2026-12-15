@@ -310,6 +310,53 @@ test('an invalid docker section is logged once and reads report docker/no_socket
   assert.equal(log.lines.filter((l) => l.level === 'error' && /TLS to the engine is not supported/.test(l.msg)).length, 1);
 });
 
+// A device with no tags is never read, so status() is the only thing that can say its container
+// is missing. Both ways: the missing one turns unreachable, the present one stays reachable, and
+// a device that IS read costs no request of its own.
+test('a container device with no tags: status() looks for the container, at most every 10 s; a read device is never checked', async () => {
+  const { drv, clock } = setup();
+  const seen = (name) => engine.requests.filter((r) => r === `GET /containers/${name}/json`).length;
+
+  const gone = await drv.open(makeDevice({ protocol: 'docker', conn: { container: 'idle-gone' } }));
+  assert.deepEqual(drv.status(gone), { reachable: true }, 'unknown until the engine has answered');
+  await waitFor(() => drv.status(gone).reachable === false);
+  assert.deepEqual(drv.status(gone), { reachable: false, reason: 'docker/no_such_container' });
+  assert.equal(seen('idle-gone'), 1, 'not asked again within 10 s');
+  clock.advance(10000);
+  drv.status(gone);
+  await waitFor(() => seen('idle-gone') === 2);
+
+  const here = await drv.open(makeDevice({ protocol: 'docker', conn: { container: 'nohc' } }));
+  const before = seen('nohc');
+  drv.status(here);
+  await waitFor(() => seen('nohc') === before + 1);
+  assert.deepEqual(drv.status(here), { reachable: true });
+
+  const readDev = await drv.open(makeDevice({ protocol: 'docker', conn: { container: 'web' } }));
+  await drv.read(readDev, tags('running'));
+  const afterRead = seen('web');
+  clock.advance(60000);
+  assert.deepEqual(drv.status(readDev), { reachable: true });
+  await sleep(30);
+  assert.equal(seen('web'), afterRead, 'a device that is read is not checked again');
+
+  const engineDev = await drv.open(makeDevice({ protocol: 'docker', conn: {} }));
+  const total = engine.requests.length;
+  assert.deepEqual(drv.status(engineDev), { reachable: true });
+  await sleep(30);
+  assert.equal(engine.requests.length, total, 'the engine summary has no container to look for');
+});
+
+test('status() follows the reads: unreachable after a failed read, reachable again after a good one', async () => {
+  const { drv } = setup();
+  const h = await drv.open(makeDevice({ protocol: 'docker', conn: { container: 'missing' } }));
+  await drv.read(h, tags('running'));
+  assert.deepEqual(drv.status(h), { reachable: false, reason: 'docker/no_such_container' });
+  const ok = await drv.open(makeDevice({ protocol: 'docker', conn: { container: 'web' } }));
+  await drv.read(ok, tags('running'));
+  assert.deepEqual(drv.status(ok), { reachable: true });
+});
+
 test('over TCP to a "host" (e.g. a socket proxy)', async () => {
   const tcp = await startEngine({ port: 0, host: '127.0.0.1' });
   try {
