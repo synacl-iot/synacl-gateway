@@ -432,9 +432,27 @@ The driver is **off until `config.json` says where the engine is**. `init` write
 
 or, for an engine or a socket proxy reached over TCP, `"docker": { "host": "http://127.0.0.1:2375" }`. Only plain HTTP is supported for `host`; TLS to the engine (port 2376) is not. With both set, `socketPath` is used and a warning logged. The address comes only from this file, never from the app. Then `sudo systemctl reload synacl-gateway` (or `kill -HUP <pid>`): a changed `docker` section restarts the gateway in-process, and the log says `docker: reading the Docker engine at /var/run/docker.sock`.
 
-Switched on, `docker` is listed in the capability report, and so offered in the app. Switched off, it is not listed; a Docker device configured earlier still gets an answer, `docker/no_socket` with the detail `Docker is not switched on in config.json`.
+Switched on, `docker` is listed in the capability report, and so offered in the app, together with the names of the containers (below). Switched off, it is not listed and no names are reported; a Docker device configured earlier still gets an answer, `docker/no_socket` with the detail `Docker is not switched on in config.json`.
 
 The gateway's user needs access to the socket — normally membership of the `docker` group (`sudo usermod -aG docker <user>`, then restart the gateway's service). **That access is equivalent to root on the machine**: read [security](security.md#docker-docker) first; a socket proxy that allows only reads is the safer set-up. For the gateway's own container image, see [Docker](docker.md#docker-devices-giving-the-container-the-socket).
+
+### The container names
+
+Switched on, the gateway reports the names of the containers on the engine — running and stopped, as `docker ps -a` shows them — in its capability report (`sensorModels.docker`), so the app can offer them when you add a Docker device; you can still type any name. Names only, without the leading `/`, sorted, at most 100, and only names a device could use (see `container` under Device settings); never ids, images, labels, environment or state. The list comes from the same request the engine summary uses, `GET /containers/json?all=1`, with a 2 s limit, and is taken:
+
+- at start-up and at every in-process restart (a reload that changes `config.json`, a restart from the app). The first capability report waits for it, at most 2 s after start-up; start-up and the devices do not. When the engine cannot be reached or does not answer in time, the report lists `docker` without names, and the log says `docker: could not list the containers (…); reporting docker without container names` once;
+- on every reload (`sudo systemctl reload synacl-gateway`, or `kill -HUP <pid>`);
+- once a minute while the gateway is online and has at least one Docker device. Without a Docker device the gateway asks the engine nothing between start-up and a reload.
+
+The report is sent again only when the names changed. When a later list fails, the last one stays reported. An engine with no containers gives an empty list.
+
+To keep the names on this machine, opt out and reload:
+
+```json
+"docker": { "socketPath": "/var/run/docker.sock", "reportContainers": false }
+```
+
+`docker` is still listed and Docker devices still read; the app offers no list, and you type the container's name, as before. `reportContainers` is `true` when left out; a value other than `true` or `false` is read as `false`, with a warning.
 
 ### Device settings
 
@@ -477,10 +495,10 @@ Exactly these requests, all `GET`; any other is refused before it is sent:
 |---|---|
 | `/containers/<container>/json` | every read of a container device |
 | `/containers/<container>/stats?stream=false&one-shot=true` | only with a CPU or memory tag, and only while the container runs |
-| `/containers/json?all=1` | every read of an engine-summary device |
+| `/containers/json?all=1` | every read of an engine-summary device; and for [the container names](#the-container-names) |
 | `/_ping` | diagnostics only |
 
-From the answers the driver reads only the state fields behind the metrics above — never the container's environment (`Config.Env`), labels or mounts, which are not logged or published either. An answer over 4 MiB, or no answer within 5 s, is `docker/api_error`.
+From the answers the driver reads only the state fields behind the metrics above, and the names in the container list — never the container's environment (`Config.Env`), labels or mounts, which are not logged or published either. An answer over 4 MiB, or no answer within 5 s, is `docker/api_error`.
 
 ### Reachability and reasons
 
