@@ -181,6 +181,41 @@ export function serialReasonHelp(reason, { platform = process.platform, path = '
   }
 }
 
+/**
+ * Can this port be opened right now? Opens it and closes it again; nothing is sent.
+ * @param {string} path
+ * @param {{load?: typeof loadSerialLibrary, platform?: string, timeoutMs?: number}} [deps]
+ * @returns {Promise<{ok: true} | {ok: false, reason: string, detail: string}>}
+ */
+export async function checkSerialOpen(path, { load = loadSerialLibrary, platform = process.platform, timeoutMs = 3000 } = {}) {
+  let port;
+  try {
+    const { SerialPort } = load();
+    port = new SerialPort({ path, baudRate: SERIAL_DEFAULTS.baudRate, autoOpen: false });
+    port.on?.('error', () => {});
+  } catch (err) {
+    const reason = err instanceof DriverError ? err.reason : serialErrorReason(err, platform);
+    return { ok: false, reason, detail: String(err?.message ?? err).split('\n')[0].slice(0, 160) };
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (r) => { if (!settled) { settled = true; clearTimeout(timer); resolve(r); } };
+    const timer = setTimeout(() => {
+      try { port.close(() => {}); } catch { /* never opened */ }
+      done({ ok: false, reason: R.portMissing, detail: `opening it did not finish within ${timeoutMs} ms` });
+    }, timeoutMs);
+    try {
+      port.open((err) => {
+        if (err) { done({ ok: false, reason: serialErrorReason(err, platform), detail: String(err.message ?? err).split('\n')[0].slice(0, 160) }); return; }
+        if (settled) { try { port.close(() => {}); } catch { /* gone */ } return; }
+        try { port.close(() => done({ ok: true })); } catch { done({ ok: true }); }
+      });
+    } catch (err) {
+      done({ ok: false, reason: serialErrorReason(err, platform), detail: String(err?.message ?? err).slice(0, 160) });
+    }
+  });
+}
+
 // ─── Finding adapters ────────────────────────────────────────────────────────────────────
 
 /**
@@ -281,6 +316,8 @@ export async function findSerialPorts({ platform = process.platform, load = load
   const ports = [];
   for (const p of listed) {
     if (typeof p?.path !== 'string' || !p.path) continue;
+    // Not adapters: macOS always lists its Bluetooth and debug pseudo-ports.
+    if (platform === 'darwin' && /\/(tty|cu)\.(Bluetooth-Incoming-Port|debug-console|wlan-debug)$/.test(p.path)) continue;
     // Linux lists every ttyS* the kernel reserves; only show those with something behind them.
     if (platform === 'linux' && /\/ttyS\d+$/.test(p.path) && !p.vendorId && !p.pnpId) continue;
     const byId = platform === 'linux' ? (p.pnpId && fs.existsSync(`${BY_ID}/${p.pnpId}`) ? `${BY_ID}/${p.pnpId}` : aliases.get(p.path)) : undefined;

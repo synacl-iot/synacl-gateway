@@ -191,7 +191,7 @@ test('serialPort picks a port by name; an unknown name, or none with two ports, 
   const a = sim.addPort('/dev/ttySIM0', { 1: createUnit({ holding: { 0: 11 } }) });
   const b = sim.addPort('/dev/ttySIM1', { 1: createUnit({ holding: { 0: 22 } }) });
   const log = createCaptureLog();
-  const drv = createModbusRtuDriver({ load: sim.load }).create(makeCtx({ log, options: { ports: { main: { path: '/dev/ttySIM0' }, aux: { path: '/dev/ttySIM1' } } } }));
+  const drv = createModbusRtuDriver({ load: sim.load, platform: 'linux' }).create(makeCtx({ log, options: { ports: { main: { path: '/dev/ttySIM0' }, aux: { path: '/dev/ttySIM1' } } } }));
   const results = {};
   for (const serialPort of ['main', 'aux', 'nope', undefined, '/dev/ttySIM1', '../etc']) {
     const device = dev([{ name: 'v', mbAddress: 0 }], serialPort === undefined ? {} : { serialPort });
@@ -211,7 +211,7 @@ test('serialPort picks a port by name; an unknown name, or none with two ports, 
 test('the serial library missing: serial/unavailable on every read, never a throw', async () => {
   const load = () => { throw new DriverError('the serial port library did not load on this machine (Cannot find module serialport)', { reason: 'serial/unavailable', code: 'unavailable' }); };
   const log = createCaptureLog();
-  const def = createModbusRtuDriver({ load });
+  const def = createModbusRtuDriver({ load, platform: 'linux' });
   const cfg = def.fromConfig({ ports: { main: { path: PATH } } }, { log });
   assert.equal(cfg.advertise, false, 'not offered when the binding is absent');
   assert.match(log.text(), /error modbus-rtu: the serial port library did not load.*RS-485 devices report serial\/unavailable/);
@@ -695,7 +695,7 @@ test('serialport\'s own stream class over the mock binding: open, flush, request
     }
   }
   const log = createCaptureLog();
-  const drv = createModbusRtuDriver({ load: () => ({ SerialPort: Port }) }).create(makeCtx({ log, options: { ports: { main: { path, timeoutMs: 500 } } } }));
+  const drv = createModbusRtuDriver({ load: () => ({ SerialPort: Port }), platform: 'linux' }).create(makeCtx({ log, options: { ports: { main: { path, timeoutMs: 500 } } } }));
   const device = dev([{ name: 'v', mbAddress: 0 }], { baudRate: 9600, parity: 1, stopBits: 2 });
   const h = await drv.open(device);
   assert.deepEqual(await read(drv, h, device), { values: { v: 0x1234 }, reachable: true });
@@ -703,7 +703,7 @@ test('serialport\'s own stream class over the mock binding: open, flush, request
   await drv.close(h);
 
   // A path the system does not have.
-  const gone = createModbusRtuDriver({ load: () => ({ SerialPort: Port }) }).create(makeCtx({ log, options: { ports: { main: { path: '/dev/ttyMOCK9', timeoutMs: 200 } } } }));
+  const gone = createModbusRtuDriver({ load: () => ({ SerialPort: Port }), platform: 'linux' }).create(makeCtx({ log, options: { ports: { main: { path: '/dev/ttyMOCK9', timeoutMs: 200 } } } }));
   const h2 = await gone.open(device);
   assert.equal((await read(gone, h2, device)).reason, 'serial/port_missing');
   await gone.close(h2);

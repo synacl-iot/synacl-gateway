@@ -47,16 +47,16 @@ test('a healthy setup: every check ok, exit 0, no secrets printed', async () => 
   assert.equal(st.calls.find((c) => c.path === '/platform/status').auth, false, 'platform status is public');
 });
 
-test('account features: exec and docker are reported with the other protocol flags', async () => {
+test('account features: exec, docker and rs485 (on a software gateway) are reported with the other protocol flags', async () => {
   const st = platformState();
   let { code, out } = await runDoctor(st);
   assert.equal(code, 0, out);
   assert.match(out, /enabled for this account: host, mqtt-bridge, modbus-tcp\b/);
-  assert.match(out, /not enabled for this account: exec, docker \(devices of these protocols cannot be added\)/);
-  st.features = { ...st.features, protocol_exec: { enabled: true }, protocol_docker: { enabled: true } };
+  assert.match(out, /not enabled for this account: exec, docker, rs485 \(devices of these protocols cannot be added\)/);
+  st.features = { ...st.features, protocol_exec: { enabled: true }, protocol_docker: { enabled: true }, protocol_rs485_software: { enabled: true } };
   ({ code, out } = await runDoctor(st));
   assert.equal(code, 0, out);
-  assert.match(out, /enabled for this account: host, mqtt-bridge, modbus-tcp, exec, docker/);
+  assert.match(out, /enabled for this account: host, mqtt-bridge, modbus-tcp, exec, docker, rs485/);
   assert.doesNotMatch(out, /not enabled for this account/);
 });
 
@@ -190,4 +190,60 @@ test('--help prints usage and exits 0', async () => {
   assert.match(r.out, /Usage: synacl-gateway doctor/);
   assert.match(r.out, /SYNACL_PASSWORD/);
   void fileConfig;
+});
+
+// ── serial ports ──
+
+const withSerial = (ports) => () => ({ config: { ...fileConfig(), serial: { ports } }, path: '/home/pi/.synacl-gateway/config.json', fromFile: true, envKeys: [] });
+const serialRun = (st, over) => runDoctor(st, { argv: ['--skip-cloud'], over });
+
+test('serial: nothing is checked (and the library is not loaded) when no port is set up', async () => {
+  let loaded = 0;
+  const { code, out } = await serialRun(platformState(), { loadSerial: () => { loaded++; return {}; } });
+  assert.equal(code, 0, out);
+  assert.doesNotMatch(out, /serial/i);
+  assert.equal(loaded, 0);
+});
+
+test('serial: the library loads and each port opens; a port the running gateway holds is fine', async () => {
+  const opened = [];
+  const { code, out } = await serialRun(platformState(), {
+    loadFileConfig: withSerial({ main: { path: '/dev/ttyUSB0' }, aux: { path: '/dev/ttyUSB1' } }),
+    loadSerial: () => ({}),
+    checkSerialOpen: async (path) => { opened.push(path); return path.endsWith('0') ? { ok: true } : { ok: false, reason: 'serial/busy', detail: 'Cannot lock port' }; },
+  });
+  assert.equal(code, 0, out);
+  assert.match(out, /\[ok\] the serial port library loads/);
+  assert.match(out, /\[ok\] serial port "main" \(\/dev\/ttyUSB0\) opens/);
+  assert.match(out, /\[ok\] serial port "aux" \(\/dev\/ttyUSB1\) is in use by the running gateway/);
+  assert.deepEqual(opened, ['/dev/ttyUSB0', '/dev/ttyUSB1']);
+});
+
+test('serial: a missing library, a missing adapter, a busy port, the dialout group, a bad section', async () => {
+  const stopped = { openState: async () => ({ lockHolder: () => null, readRuntime: () => null }) };
+  let r = await serialRun(platformState(), {
+    loadFileConfig: withSerial({ main: { path: '/dev/ttyUSB0' } }),
+    loadSerial: () => { throw new Error('the serial port library did not load on this machine (No native build was found)'); },
+  });
+  assert.equal(r.code, 5);
+  assert.match(r.out, /\[!!\] the serial port library did not load on this machine/);
+  assert.match(r.out, /→ Reinstall synacl-gateway without --omit=optional/);
+  assert.match(r.out, /\[--\] serial port "main" \(\/dev\/ttyUSB0\): not checked/);
+
+  const reasons = { '/dev/ttyUSB0': 'serial/port_missing', '/dev/ttyUSB1': 'serial/busy', '/dev/ttyUSB2': 'serial/permission_denied', '/dev/ttyUSB3': 'serial/permission_denied', '/dev/ttyUSB4': 'serial/bad_settings' };
+  r = await serialRun(platformState(), {
+    ...stopped,
+    loadFileConfig: withSerial({ a: { path: '/dev/ttyUSB0' }, b: { path: '/dev/ttyUSB1' }, c: { path: '/dev/ttyUSB2' }, d: { path: '/dev/ttyUSB3' }, e: { path: '/dev/ttyUSB4' }, 'Bad Name': { path: '/dev/ttyUSB5' } }),
+    loadSerial: () => ({}),
+    checkSerialOpen: async (path) => ({ ok: false, reason: reasons[path], detail: 'Error: the system said no' }),
+    missingTtyGroup: (path) => (path === '/dev/ttyUSB2' ? { group: 'dialout', gid: 20 } : null),
+  });
+  assert.equal(r.code, 5);
+  assert.match(r.out, /\[!!\] serial port "a" \(\/dev\/ttyUSB0\) is not there\n\s+→ Plug the adapter in/);
+  assert.match(r.out, /\[!!\] serial port "b" \(\/dev\/ttyUSB1\): another program has \/dev\/ttyUSB1 open .*\(serial\/busy\)\n\s+→ Close the other program/);
+  assert.match(r.out, /\[!!\] serial port "c" \(\/dev\/ttyUSB2\): this user may not open it\n\s+→ Add the user to the "dialout" group: sudo usermod -aG dialout \$USER/);
+  assert.match(r.out, /\[!!\] serial port "d" \(\/dev\/ttyUSB3\): this user may not open it\n\s+→ Check who owns it: ls -l \/dev\/ttyUSB3/);
+  assert.match(r.out, /\[!!\] serial port "e" \(\/dev\/ttyUSB4\): the adapter refused these bus settings.*\(serial\/bad_settings\)/);
+  assert.match(r.out, /\[!!\] serial port name "Bad Name" is not usable/);
+  assert.match(r.out, /6 problems found/);
 });
