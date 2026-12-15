@@ -2,7 +2,7 @@
 
 | File | What it is |
 |---|---|
-| [`config.example.json`](config.example.json) | Every key of `config.json`, at its default except `exec` and `docker`, which are shown switched on. `synacl-gateway init` writes this file for you; edit it by hand only for the settings below. |
+| [`config.example.json`](config.example.json) | Every key of `config.json`, at its default except `exec`, `docker` and `serial`, which are shown switched on. `synacl-gateway init` writes this file for you; edit it by hand only for the settings below. |
 | [`docker-compose.yml`](docker-compose.yml) | Running the gateway with Docker Compose: `init` once, then `up -d`. |
 | [`systemd/synacl-gateway.service`](systemd/synacl-gateway.service) | The unit `synacl-gateway service install` writes, for reference. Generate your own with `synacl-gateway service print`: the paths must match your machine. |
 
@@ -35,5 +35,6 @@ It lives in `$SYNACL_GATEWAY_HOME` (default `~/.synacl-gateway`) with mode `0600
 | `createdAt` | — | When `init` wrote the file. |
 | `exec.commands` | `{}` (off) | Commands the `exec` driver may run; the app can only name them. Off until you define one — the example defines `backup_age_h`. See [drivers](../docs/drivers.md#command-output-exec). |
 | `docker` | `{}` (off) | Off until you set `socketPath` (usually `/var/run/docker.sock`, as in the example) or `host`: there is no default socket. See [drivers](../docs/drivers.md#switching-it-on-configjson). |
+| `serial.ports` | `{}` (off) | The serial ports RS-485 (Modbus RTU) devices are read through: `{"<name>": {"path": …, "timeoutMs": 1000}}`. A device in the app picks a port by name, never by path. Off until one is set up, which `sgw serial add <path>` does. See [drivers](../docs/drivers.md#setting-up-a-serial-port-configjson). |
 
 Environment variables override the file: `SYNACL_BROKER`, `SYNACL_TENANT`, `SYNACL_GATEWAY`, `SYNACL_USER`, `SYNACL_PASS` (or `SYNACL_PASS_FILE`, a file holding the password), and `SYNACL_HOST_DISK_PATH`. With all five identity variables set, no `config.json` is needed.

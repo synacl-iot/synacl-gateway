@@ -118,6 +118,7 @@ State lives in the `synacl` volume. Add `--network host` for the machine's real 
 | **Host metrics** | `host` | CPU temperature and load, load average, memory, disk, uptime, network throughput of the machine the gateway runs on | — |
 | **Local MQTT bridge** | `mqtt-bridge` | Topics on a broker you already have — Tasmota, zigbee2mqtt, Home Assistant, a PLC — mapped onto device tags | not in 0.1 |
 | **Modbus TCP** | `modbus-tcp` | Holding and input registers, coils and discrete inputs; u16/s16/u32/s32/f32 with either word order | one coil (FC05) or one register (FC06) |
+| **RS-485** (Modbus RTU) | `modbus-rtu` | The same registers, coils and inputs on serial devices through a USB-RS485 adapter; off until `config.json` names a serial port (`sgw serial add`) | one coil (FC05) or one register (FC06) |
 | `exec` | `exec` | What commands defined in this machine's `config.json` print — never commands from the cloud | — |
 | `docker` | `docker` | A container's state, health, restarts, CPU and memory, or the engine's container counts; read-only, off until `config.json` names the socket | — |
 
@@ -134,6 +135,7 @@ The gateway also buffers readings on disk while the connection is down and repla
 | `run` | Run the gateway in the foreground (what systemd, Docker and the quick-start line start) |
 | `status` | Show the process, connection, configuration sync, buffer and devices, also while stopped; `--json` |
 | `metrics` | Show the host metrics this machine would publish and where each comes from; `--watch <s>` |
+| `serial` | Serial ports for RS-485 devices: `list` the adapters, `add <path>` / `remove <name>` a port in `config.json`, `probe` one Modbus RTU read |
 | `service` | `print`, `install`, `uninstall` or `status` the systemd unit (Linux); `--user`, `--dry-run` |
 | `doctor` | Check this machine, the broker and — after signing in — what the platform sees; exit 5 on problems |
 | `conformance` | Run the protocol conformance suite (`--offline`, 23 scenarios) or check a driver (`--driver`) |

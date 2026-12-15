@@ -66,11 +66,11 @@ const registry = (config = {}, extra = []) => {
   return createDriverRegistry({ config: { gateway: 'gw-test-1', ...config }, home, log, clock: realClock, signal: new AbortController().signal, extra }).then((r) => ({ r, log }));
 };
 
-test('built-ins: host, mqtt-bridge, modbus-tcp (exec and docker only when switched on in config.json); merged capabilities', async () => {
+test('built-ins: host, mqtt-bridge, modbus-tcp (exec, docker and rs485 only when switched on in config.json); merged capabilities', async () => {
   const { r, log } = await registry();
   assert.deepEqual(r.protocols(), ['host', 'mqtt-bridge', 'modbus-tcp']);
   assert.deepEqual(r.capabilities(), { modbusFormats: true, sensorModels: {} });
-  assert.equal(r.forProtocol('rs485'), null);
+  assert.equal(r.forProtocol('i2c'), null);
   for (const p of r.protocols()) {
     const inst = r.forProtocol(p);
     assert.equal(typeof inst.open, 'function');
@@ -83,9 +83,11 @@ test('built-ins: host, mqtt-bridge, modbus-tcp (exec and docker only when switch
   assert.equal(r.forProtocol('host').status, undefined);
   assert.equal(typeof r.forProtocol('exec').read, 'function', 'exec still serves its protocol unlisted, so a leftover device says why');
   assert.equal(typeof r.forProtocol('docker').read, 'function', 'so does docker');
-  assert.deepEqual(r.drivers().map((d) => d.name), ['host', 'mqtt-bridge', 'modbus-tcp', 'exec', 'docker']);
+  assert.equal(typeof r.forProtocol('rs485').read, 'function', 'and modbus-rtu, with no serial port set up');
+  assert.equal(typeof r.forProtocol('rs485').write, 'function');
+  assert.deepEqual(r.drivers().map((d) => d.name), ['host', 'mqtt-bridge', 'modbus-tcp', 'exec', 'docker', 'modbus-rtu']);
   assert.equal(log.lines.filter((l) => l.level !== 'debug').length, 0);
-  assert.equal(BUILTIN_DRIVERS.length, 5);
+  assert.equal(BUILTIN_DRIVERS.length, 6);
 });
 
 test('packages from the drivers directory load after the built-ins (incl. ESM-only and the shipped example)', async () => {
@@ -105,7 +107,7 @@ test('a package does not take a built-in\'s protocol unless driverOverrides list
   assert.equal(errs.length, 1);
   assert.match(errs[0].msg, /driver "my-host" \(.*overrides-host\.mjs\) not used for protocol "host": the built-in driver "host" serves it\. To let the package take it over, add "host" to "driverOverrides" in config\.json/);
   assert.equal(r.loadErrors().length, 1);
-  assert.deepEqual(r.drivers().map((d) => `${d.name}:${d.source}`), ['host:builtin', 'mqtt-bridge:builtin', 'modbus-tcp:builtin', 'exec:builtin', 'docker:builtin'], 'the built-in keeps it');
+  assert.deepEqual(r.drivers().map((d) => `${d.name}:${d.source}`), ['host:builtin', 'mqtt-bridge:builtin', 'modbus-tcp:builtin', 'exec:builtin', 'docker:builtin', 'modbus-rtu:builtin'], 'the built-in keeps it');
   assert.deepEqual(r.protocols(), ['host', 'mqtt-bridge', 'modbus-tcp']);
 });
 
@@ -118,7 +120,7 @@ test('driverOverrides: a path entry takes the listed built-in protocol, with a w
   const inst = r.forProtocol('host');
   const h = await inst.open(makeDevice({ protocol: 'host', tags: [{ name: 'x' }] }));
   assert.deepEqual((await inst.read(h, [{ name: 'x' }], { reason: 'interval' })).values, { x: 7 });
-  assert.deepEqual(r.drivers().map((d) => d.name), ['mqtt-bridge', 'modbus-tcp', 'exec', 'docker', 'my-host']);
+  assert.deepEqual(r.drivers().map((d) => d.name), ['mqtt-bridge', 'modbus-tcp', 'exec', 'docker', 'modbus-rtu', 'my-host']);
 });
 
 test('a package serving a built-in protocol and another serves only the other; packages may replace each other', async () => {

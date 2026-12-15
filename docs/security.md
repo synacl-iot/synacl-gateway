@@ -25,6 +25,7 @@ The account password `doctor` asks for is a different thing: it is your Synacl s
 The account a gateway is linked to — by the `init` line or by `login` — sets up its devices in the app, and the gateway does what that set-up says. Whoever controls that account can make this machine:
 
 - **read and write Modbus TCP registers and coils on any host and port this machine can reach.** A device's address and port come from the app; the gateway has no list of allowed hosts. A write moves whatever that device controls.
+- **read and write Modbus registers and coils on the RS-485 devices behind a serial port `config.json` names** (`serial.ports`). A device's unit id, bus settings and register addresses come from the app; the port's path does not, and with no port set up nothing serial is opened at all. A write is one coil (FC05) or one holding register (FC06) and moves whatever that device controls.
 - **connect to an MQTT broker this machine can reach and subscribe to topics on it** (a Local MQTT bridge device: the broker address, username, password and topic filters come from the app), and receive what arrives there. The bridge never publishes to that broker.
 - **run the commands defined in this machine's `config.json` (`exec`), by name, and receive what they print.** It cannot define a command or change one.
 - **read the state of any container on the Docker engine `config.json` names**, when `docker` is switched on there: running, health, restarts, exit code, CPU and memory — never a container's environment, labels or mounts.
@@ -71,7 +72,7 @@ The CLI wraps its own stdout and stderr in the same way for the `--pass` value a
 
 ## Commands from the platform
 
-The platform can command this gateway through its credential: read a tag now, pause or resume a device's reads, change its interval, write a Modbus coil or register, restart, reset its configuration, request a diagnostics snapshot or a five-minute live log tail, and switch simulation mode on. Anything it does not recognise is ignored. A retained command left on the broker is ignored (a retained `restart` would otherwise loop forever). Macros are refused (`this gateway does not run macros`) and a firmware update request is logged and ignored — updates come from npm. A Modbus write moves real equipment; the app controls who may send one.
+The platform can command this gateway through its credential: read a tag now, pause or resume a device's reads, change its interval, write a Modbus coil or register (on a Modbus TCP device, or on an RS-485 device behind a serial port `config.json` names), restart, reset its configuration, request a diagnostics snapshot or a five-minute live log tail, and switch simulation mode on. Anything it does not recognise is ignored. A retained command left on the broker is ignored (a retained `restart` would otherwise loop forever). Macros are refused (`this gateway does not run macros`) and a firmware update request is logged and ignored — updates come from npm. A Modbus write moves real equipment; the app controls who may send one.
 
 ## Commands (`exec`)
 
@@ -82,6 +83,23 @@ That moves the trust to the file: **whoever can write `config.json` decides what
 How a command runs: without a shell, from an absolute path; with only `PATH`, `HOME` and `LANG` in its environment (so the gateway password in `SYNACL_PASS` never reaches it); with standard input closed; with its output cut off at 64 KB and its error output discarded; at most once every 5 s however often the platform asks; and killed, together with everything it started, when it runs out of time. Its arguments and output are never written to the log, because log lines can be streamed to the platform (the live log tail). What a command prints on standard output is published — at most 256 characters as text — so do not point a command at a secret.
 
 A command has the gateway user's permissions. Under the systemd unit it also runs with `NoNewPrivileges`, so `sudo` and every other setuid program fail inside it, and with the system and home directories read-only (`ProtectSystem=strict`, `ProtectHome=read-only`) and a private `/tmp`. Give each command one narrow job — a small script you have read — rather than a general-purpose tool.
+
+## Serial ports (`modbus-rtu`)
+
+**Which serial port may be opened is decided on this machine, not in the app.** `config.json` names the ports (`serial.ports.<name>.path`, written by `sgw serial add`); a device configuration from the platform can pick one of those by name and carries no path — a `port` or path-like value in it is never used to open anything. `init` writes the section empty, and a gateway with no port set up opens no serial device, does not list `rs485` in its capability report, and answers RS-485 devices with `serial/no_port`.
+
+On a port that is set up, the linked account — and anyone holding the gateway's credential, for writes sent as commands — can make the gateway:
+
+- **read** any coil, discrete input, holding or input register of any unit id (1–247) on that line, at the bus settings the device configuration gives;
+- **write one coil (FC05) or one holding register (FC06)** per command to any unit on that line. A write moves real equipment. It is sent once and never repeated by the gateway; it is dropped, and acknowledged as not sent, when it could not go out in time for its reply to arrive within the platform's 10 s; and it is acknowledged as done only when the unit's own reply matched it — on an adapter that echoes what it sends, the echo alone is not taken for that reply. A coil takes exactly 0 or 1.
+
+**The port's path does not leave the machine.** Reasons, write acknowledgements and the gateway's log lines — which the linked account can read through the debug report and the live log — name a port by its configured name; where the operating system's own error text contains the path (in any case, with or without Windows' `\\.\` prefix) or another `/dev/…` name, the port's name is put in its place before the text is shortened. Paths are printed only by `sgw serial` and `sgw doctor`, locally. Values from the platform (a unit id, a parity, a register type, a write value) are checked by type before use, looked up without reaching object prototypes, and cut short wherever they are repeated in a reason or a log line.
+
+What it cannot be made to do: open a port `config.json` does not name; send to unit 0 (broadcast, which every device on the line would act on); write several registers or coils in one request (FC15/FC16); scan the bus for devices; or send any other function code or raw bytes. The read functions and the two single writes are the only frames the driver can build.
+
+Reading a register is not always harmless on every device (a few clear a counter or a latched alarm when read), and the app decides who may send a write. Put only equipment on a gateway's line that the linked account is meant to control, and keep safety functions — an emergency stop, an interlock — in hardware, never behind a register.
+
+The gateway's user needs the port's group (usually `dialout`), which gives it every serial device of that group on the machine; the configuration still limits it to the ports named. The systemd unit does not hide devices (`PrivateDevices` is not set), so a port works under the service as it does in a terminal. The serial library has a native part, loaded the first time a port is set up — see [Supply chain](#supply-chain).
 
 ## Docker (`docker`)
 
@@ -102,7 +120,7 @@ On a host, socket access usually means adding the gateway's user to the `docker`
 
 A third-party driver from `config.json` is loaded in-process, as your user, with everything the gateway process can do — the network, the filesystem, `config.json`. Its code runs the moment it is imported. The gateway wraps a driver to keep the wire contract honest (it drops unusable values, caps reasons, tracks handles), not to contain it. Install only drivers you would run as yourself, pin their versions, and read the source of anything small.
 
-Two guards sit in front of that: no driver is loaded from a `config.json` that someone other than the gateway's user could change (see Commands above), and a driver does not take over a protocol a built-in driver serves — `modbus-tcp`, `exec`, `docker`, … — unless `config.json` lists that protocol in `driverOverrides`.
+Two guards sit in front of that: no driver is loaded from a `config.json` that someone other than the gateway's user could change (see Commands above), and a driver does not take over a protocol a built-in driver serves — `modbus-tcp`, `rs485`, `exec`, `docker`, … — unless `config.json` lists that protocol in `driverOverrides`.
 
 ## Under systemd
 
@@ -110,7 +128,7 @@ The unit `service install` writes runs the gateway as your user (not root — `s
 
 ## Supply chain
 
-Releases are published to npm with provenance from this repository's release workflow (npm trusted publishing) and the Docker image with provenance and an SBOM; the workflows pin every action by commit. `npm audit signatures` verifies the package. The four runtime dependencies are `mqtt`, `modbus-serial`, `systeminformation` and `ajv`; Dependabot proposes updates weekly.
+Releases are published to npm with provenance from this repository's release workflow (npm trusted publishing) and the Docker image with provenance and an SBOM; the workflows pin every action by commit. `npm audit signatures` verifies the package. The four runtime dependencies are `mqtt`, `modbus-serial`, `systeminformation` and `ajv`; Dependabot proposes updates weekly. `modbus-serial` brings `serialport` as an optional dependency, whose `@serialport/bindings-cpp` ships prebuilt native code for each platform; the gateway loads it only when `config.json` sets up a serial port (or `sgw serial` is run), and an install without it (`--omit=optional`) works for everything but RS-485, which then reports `serial/unavailable`.
 
 ## Reporting a problem
 

@@ -21,6 +21,7 @@ const COMMANDS = {
   conformance: './conformance.js',
   wrap: './wrap.js',
   upgrade: './upgrade.js',
+  serial: './serial.js',
 };
 
 /** The top-level help, naming the program the way it was started (`sgw` or `synacl-gateway`). */
@@ -35,6 +36,7 @@ Commands:
   run           run the gateway in the foreground
   status        show what the gateway is doing (also when it is stopped)
   metrics       show the host metrics this machine would publish
+  serial        set up and test the serial ports for RS-485 (Modbus RTU) devices
   service       install or remove the systemd service (Linux)
   doctor        look for problems on this machine, the broker and the platform
   conformance   run the protocol conformance suite (--offline)

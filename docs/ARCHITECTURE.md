@@ -43,7 +43,7 @@ Every module is a factory that receives its collaborators as arguments. Nothing 
 
 ## Drivers
 
-A driver serves one or more platform protocols. Built-ins: `host`, `mqtt-bridge`, `modbus-tcp`. Third-party drivers are npm packages listed in `config.json` (`drivers`), installed under `~/.synacl-gateway/drivers`, loaded in-process with full trust. The API (`synacl-gateway/driver`, `apiVersion: 1`):
+A driver serves one or more platform protocols. Built-ins: `host`, `mqtt-bridge`, `modbus-tcp`, `exec`, `docker`, `modbus-rtu` (protocol `rs485`). Third-party drivers are npm packages listed in `config.json` (`drivers`), installed under `~/.synacl-gateway/drivers`, loaded in-process with full trust. The API (`synacl-gateway/driver`, `apiVersion: 1`):
 
 ```js
 export default defineDriver({
