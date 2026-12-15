@@ -166,7 +166,8 @@ test('--dry-run prints the unit and the commands without running anything', asyn
 });
 
 test('not Linux / no systemd: exit 2 with guidance; print still works', async (t) => {
-  for (const [platform, systemd, re] of [['darwin', false, /macOS/], ['win32', false, /Windows/], ['linux', false, /systemd is not running/]]) {
+  const windows = /On Windows there is no service to install: start "sgw run" .*Task Scheduler task \(https:\/\/github\.com\/synacl-iot\/synacl-gateway\/blob\/main\/docs\/install\.md#run-it-at-sign-in-or-start-up\)/;
+  for (const [platform, systemd, re] of [['darwin', false, /macOS/], ['win32', false, windows], ['linux', false, /systemd is not running/]]) {
     const { io, cmd } = setup(t, { platform, systemd });
     assert.equal(await cmd(['install'], io), EXIT.USAGE, platform);
     assert.match(io.err(), re);

@@ -38,6 +38,40 @@ npx -y synacl-gateway@latest login && npx -y synacl-gateway@latest run
 
 It prints `Open https://app.synacl.com/link and enter code XXXX-XXXX`. Open that page signed in to your account, type the code, check what it shows about the machine and approve: that creates a new software gateway in your workspace, and `login` saves its settings and checks them exactly as `init` does. It prints the workspace and owner the machine was linked to: if that is not your account, run `login --force` and tell the person who approved it. The password never appears on the screen. Where terminal login is not available yet, `login` says so; use the Connection Info line above.
 
+## Install without Node.js
+
+One line installs a self-contained build that carries its own Node.js runtime, checked against the SHA-256 written into the installer:
+
+```sh
+curl -fsSL https://synacl.com/install | sh       # Linux (glibc) and macOS
+```
+
+```powershell
+irm https://synacl.com/install.ps1 | iex         # Windows 10 or newer, x64, in PowerShell
+```
+
+Then `sgw login` and `sgw run`. Running the line again upgrades in place; `sgw upgrade` prints the right line for however a copy was installed. Details, and what each installer refuses: [docs/install.md](docs/install.md).
+
+### Windows
+
+The PowerShell line installs to `%LOCALAPPDATA%\synacl-gateway` and adds its `bin` folder to your user `PATH`: no administrator rights, nothing machine-wide. Settings and state live in `%USERPROFILE%\.synacl-gateway`. `| iex` cannot pass parameters; use the scriptblock form for them:
+
+```powershell
+& ([scriptblock]::Create((irm https://synacl.com/install.ps1))) -Uninstall          # keeps your settings
+& ([scriptblock]::Create((irm https://synacl.com/install.ps1))) -Uninstall -Purge   # removes them too
+```
+
+There is no Windows service (`sgw service` is Linux-only). To start the gateway whenever you sign in, register a scheduled task (no administrator rights needed):
+
+```powershell
+$action   = New-ScheduledTaskAction -Execute "$env:LOCALAPPDATA\synacl-gateway\bin\sgw.cmd" -Argument run
+$trigger  = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName synacl-gateway -Action $action -Trigger $trigger -Settings $settings
+```
+
+Starting it at start-up (before anyone signs in), and stopping it for an upgrade: [docs/install.md](docs/install.md#run-it-at-sign-in-or-start-up).
+
 ## Run it permanently
 
 Install it globally and let systemd keep it running across reboots and crashes (Linux):
@@ -60,7 +94,7 @@ sudo systemctl reload synacl-gateway  # re-read config.json without dropping the
 synacl-gateway service uninstall      # removes the unit; config.json and state are kept
 ```
 
-Without root, `synacl-gateway service install --user` writes a per-user unit instead (`~/.config/systemd/user/`); add `sudo loginctl enable-linger $USER` so it starts at boot without a login. On macOS and Windows use Docker, or keep `synacl-gateway run` running with launchd, a task scheduler or a terminal multiplexer; `service` is Linux-only.
+Without root, `synacl-gateway service install --user` writes a per-user unit instead (`~/.config/systemd/user/`); add `sudo loginctl enable-linger $USER` so it starts at boot without a login. On Windows use a scheduled task ([above](#windows)); on macOS use Docker, or keep `synacl-gateway run` running with launchd or a terminal multiplexer; `service` is Linux-only.
 
 Updates come from npm, not over the air: `sudo npm i -g synacl-gateway@latest && sudo systemctl restart synacl-gateway`.
 

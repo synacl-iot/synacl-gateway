@@ -107,3 +107,56 @@ jobs:
               apt-get install -y -qq --no-install-recommends curl >/dev/null
               sh /dist-smoke.sh "$1"
             ' sh "$version"
+
+  # The Windows build (Node.js bundled), built on Linux as the release builds it, then installed
+  # by install.ps1 on windows-latest in the next job.
+  windows-dist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+      - run: node scripts/build-dist.js --target win-x64
+      - name: The PowerShell scripts parse
+        shell: pwsh
+        run: |
+          foreach ($f in 'packaging/install.ps1', 'dist/install.ps1', 'scripts/dist-smoke.ps1') {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f).Path, [ref]$null, [ref]$errors)
+            foreach ($e in @($errors)) { Write-Host "::error file=$f,line=$($e.Extent.StartLineNumber)::$($e.Message)" }
+            if (@($errors).Count) { exit 1 }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-dist
+          path: |
+            dist/sgw-*-win-x64.zip
+            dist/install.ps1
+            dist/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  # install.ps1 run the way users run it (irm | iex, from a local file server) in Windows
+  # PowerShell 5.1, then the installed sgw, conformance --offline, the serial port binding, a
+  # second run, a run refused while the install is in use, a damaged download, uninstall and
+  # purge (scripts/dist-smoke.ps1).
+  windows-dist-smoke:
+    needs: windows-dist
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-dist
+          path: dist
+      - name: Install with install.ps1 and run it
+        shell: powershell
+        run: |
+          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          & .\scripts\dist-smoke.ps1 -Version $version -Dist dist

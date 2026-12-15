@@ -201,7 +201,7 @@ The app offers **Host metrics** and **Local MQTT bridge** only on a gateway whos
 
 | Message | Fix |
 |---|---|
-| `service install needs Linux with systemd` · `systemd is not running on this machine` | `service` is Linux/systemd only. On macOS and Windows use Docker or keep `run` running another way; `service print` still shows the unit. |
+| `service install needs Linux with systemd` · `systemd is not running on this machine` | `service` is Linux/systemd only. On Windows start `sgw run` with Task Scheduler ([recipe](install.md#run-it-at-sign-in-or-start-up)); on macOS use Docker or keep `run` running another way; `service print` still shows the unit. |
 | `synacl-gateway is running from the npx cache, which npm cleans up — a service pointing there would break.` | `npm i -g synacl-gateway`, then `synacl-gateway service install`. |
 | `no configuration at /home/<user>/.synacl-gateway/config.json` | Run the `init` line as that user first (without `sudo`). |
 | `--user installs a unit for the account running this command; run it without sudo` | Drop the `sudo`. |

@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Install on Windows without Node.js: `irm https://synacl.com/install.ps1 | iex` in PowerShell ([docs/install.md](docs/install.md#windows)). Each GitHub release also carries `sgw-<version>-win-x64.zip` (the official Node.js 24.24.0 `node.exe`, unmodified, in `runtime\`, which stays off `PATH`; `bin\sgw.cmd` and `bin\synacl-gateway.cmd`; the package as published with its production dependencies, including the Windows serial port binding) and `install.ps1` with the zip's checksum built in, both listed in `SHA256SUMS` and covered by the build provenance attestation.
+- `install.ps1` works in Windows PowerShell 5.1 and PowerShell 7, needs no administrator rights, installs to `%LOCALAPPDATA%\synacl-gateway` and adds its `bin` folder to the user `PATH` only. It checks the checksum and that the new copy runs before swapping it in by renaming the folder, so a failed download or check leaves the installed version alone, and refuses to run while a gateway from that install is running. Running it again upgrades in place; `-Uninstall` keeps `%USERPROFILE%\.synacl-gateway`, `-Uninstall -Purge` removes it (parameters through `& ([scriptblock]::Create((irm https://synacl.com/install.ps1))) -Uninstall`). Windows on ARM and 32-bit Windows are refused with the npm line. It never prompts.
+- A Task Scheduler recipe for running the gateway at sign-in or at start-up on Windows ([docs/install.md](docs/install.md#run-it-at-sign-in-or-start-up)); there is no Windows service.
+
+### Changed
+
+- `upgrade` on a copy installed by `install.ps1` prints `irm https://synacl.com/install.ps1 | iex`; on Windows it never suggests `sudo` or `systemctl`, and offers the PowerShell line for a fresh install.
+- `service` on Windows says there is no service to install and points to the Task Scheduler recipe.
+- `install.sh` run under Git Bash, MSYS or Cygwin names the PowerShell line.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added
