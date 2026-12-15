@@ -175,7 +175,8 @@ export function createSerialCommand(deps = {}) {
     }
     const section = doc.serial && typeof doc.serial === 'object' && !Array.isArray(doc.serial) ? doc.serial : {};
     const ports = section.ports && typeof section.ports === 'object' && !Array.isArray(section.ports) ? section.ports : {};
-    const existing = ports[name];
+    // The name is the user's: `constructor` must find a port of that name or nothing.
+    const existing = Object.hasOwn(ports, name) ? ports[name] : undefined;
     if (existing && existing.path === path) {
       out.line(`Serial port "${name}" is already set to ${path}. Nothing changed.`);
       return EXIT.OK;
@@ -286,7 +287,8 @@ export function createSerialCommand(deps = {}) {
     out.line(`Port ${port.name ? `"${port.name}" (${port.path})` : port.path} at ${settingsLabel(s.settings)}, unit ${unit}: read ${what}`);
     out.line(`Request  ${hexBytes(request)}`);
 
-    const bus = await d.createBus({ path: port.path, name: port.name, timeoutMs, clock: d.clock, load: d.load, platform: d.platform });
+    // `showPath`: what this prints stays on this machine, so errors may name the device path.
+    const bus = await d.createBus({ path: port.path, name: port.name, showPath: true, timeoutMs, clock: d.clock, load: d.load, platform: d.platform });
     const started = d.clock.now();
     let frame;
     try {

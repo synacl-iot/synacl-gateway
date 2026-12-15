@@ -172,6 +172,22 @@ test('remove: takes the port out and nothing else; an unknown name is an error',
   assert.deepEqual(saved().serial, { ports: {} });
 });
 
+test('add and remove: a name that is also a property of every object is just a name', async (t) => {
+  const { run, saved } = setup(t);
+  for (const name of ['constructor', 'tostring', '__proto__', 'hasownproperty']) {
+    let r = await run('add', '/dev/ttyUSB1', '--name', name);
+    assert.equal(r.code, EXIT.OK, `${name}: ${r.err}`);
+    assert.doesNotMatch(r.out + r.err, /already set|undefined/);
+    assert.deepEqual(Object.keys(saved().serial.ports), [name]);
+    assert.deepEqual(saved().serial.ports[name], { path: '/dev/ttyUSB1' });
+    r = await run('add', '/dev/ttyUSB1', '--name', name);
+    assert.match(r.out, /is already set to \/dev\/ttyUSB1\. Nothing changed/);
+    assert.equal((await run('remove', name)).code, EXIT.OK);
+    assert.deepEqual(saved().serial.ports, {});
+  }
+  assert.equal((await run('remove', 'constructor')).code, EXIT.RUNTIME, 'not set up: not found, whatever objects inherit');
+});
+
 const meter = () => createUnit({ holding: { 0: 0x4366, 1: 0x8000, 2: 0xfffe }, input: { 0: 7 }, coils: { 0: true, 1: false, 2: true }, exceptions: { '3:99': 2 } });
 
 test('probe: the line the web tester copies out reads the device and prints raw and decoded values', async (t) => {
@@ -220,6 +236,11 @@ test('probe: exit 1 on no reply, a damaged reply, an exception, or a port that w
   r = await run('probe');
   assert.equal(r.code, EXIT.RUNTIME);
   assert.match(r.err, /\(serial\/busy\)\n\s+another program has \/dev\/ttySIM0 open.*If the gateway is running, stop it for the test/);
+  line.openError = null;
+  // This output stays on the machine: here the path is said, and the system's words are untouched.
+  line.openError = 'Error: Input/output error, cannot open /dev/ttySIM0';
+  r = await run('probe');
+  assert.match(r.err, /cannot open port "main" \(\/dev\/ttySIM0\): Error: Input\/output error, cannot open \/dev\/ttySIM0 \(serial\/error\)/);
   line.openError = null;
   r = await run('probe', '--timeout', '250', '--id', '9');
   assert.match(r.err, /within 250 ms/);
