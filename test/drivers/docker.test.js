@@ -1,18 +1,20 @@
 // docker driver against a stub Docker Engine API on a temporary unix socket (and once over TCP):
 // container state, health, stats, the engine summary, the error reasons, the request allowlist,
-// and that the container environment never surfaces anywhere.
+// the container names for the capability report, and that the container environment never
+// surfaces anywhere.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
 import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  DOCKER_REASONS, createDockerDriver, cpuPercent, dockerDriver, dockerGet, dockerPathAllowed, dockerTarget, pickStats, pingDocker,
+  DOCKER_NAME_REPORT, DOCKER_REASONS, createDockerDriver, cpuPercent, dockerDriver, dockerGet, dockerPathAllowed, dockerTarget, pickContainerNames, pickStats,
+  pingDocker,
 } from '../../src/drivers/docker.js';
 import { assertDriver } from '../../src/conformance/driver-harness.js';
 import { createDriverRegistry } from '../../src/drivers/index.js';
-import { createCaptureLog, createFakeClock, makeCtx, makeDevice, realClock } from '../_support/drivers/helpers.js';
+import { createCaptureLog, createFakeClock, makeCtx, makeDevice, realClock, sleep, waitFor } from '../_support/drivers/helpers.js';
+import { engineSocket, startEngine as startStubEngine } from '../_support/drivers/docker-engine.js';
 
 const posix = process.platform !== 'win32';
 const SECRET = 'Sekr1tEnvValue-never-published';
@@ -58,37 +60,27 @@ const LIST = [
 
 let dir;
 let engine;
-// Windows has no unix sockets in the file system; the engine there listens on a named pipe,
-// which the driver accepts as socketPath too.
-const sock = () => (posix ? join(dir, 'd.sock') : `\\\\.\\pipe\\sgw-dk-${process.pid}`);
+// Windows has no unix sockets in the file system; the stub engine there listens on a named pipe,
+// which the driver accepts as socketPath too (test/_support/drivers/docker-engine.js).
+const sock = () => engineSocket(dir);
 
-/** A stub engine: records every request; `reply` can be swapped per test. */
-async function startEngine(listen) {
-  const requests = [];
+/** A stub engine with the containers above (LIST, CONTAINERS, a stats queue of its own); records every request. */
+function startEngine(listen) {
   const statsQueue = { web: [stats(1_000_000_000, 100_000_000_000), stats(1_500_000_000, 110_000_000_000)] };
-  const state = { requests, statsQueue, override: null };
-  const server = createServer((req, res) => {
-    requests.push(`${req.method} ${req.url}`);
-    if (state.override && state.override(req, res) !== false) return;
-    const send = (status, body) => {
-      res.writeHead(status, { 'Content-Type': 'application/json' });
-      res.end(typeof body === 'string' ? body : JSON.stringify(body));
-    };
-    if (req.method !== 'GET') return send(405, { message: 'stub: GET only' });
-    if (req.url === '/_ping') return send(200, 'OK');
-    if (req.url === '/containers/json?all=1') return send(200, LIST);
-    let m = /^\/containers\/([^/]+)\/json$/.exec(req.url);
-    if (m) return CONTAINERS[m[1]] ? send(200, CONTAINERS[m[1]]) : send(404, { message: `No such container: ${m[1]}` });
-    m = /^\/containers\/([^/]+)\/stats\?stream=false&one-shot=true$/.exec(req.url);
-    if (m) {
-      if (m[1] === 'v1.cgroup') return send(200, stats(1, 1, { total_inactive_file: 100_000_000, inactive_file: 1 }));
-      const q = statsQueue[m[1]];
-      return send(200, q && q.length > 1 ? q.shift() : q?.[0] ?? stats(5, 5));
-    }
-    return send(404, { message: 'page not found' });
+  return startStubEngine(listen, {
+    list: LIST,
+    handle(req, send) {
+      let m = /^\/containers\/([^/]+)\/json$/.exec(req.url);
+      if (m) return CONTAINERS[m[1]] ? send(200, CONTAINERS[m[1]]) : send(404, { message: `No such container: ${m[1]}` });
+      m = /^\/containers\/([^/]+)\/stats\?stream=false&one-shot=true$/.exec(req.url);
+      if (m) {
+        if (m[1] === 'v1.cgroup') return send(200, stats(1, 1, { total_inactive_file: 100_000_000, inactive_file: 1 }));
+        const q = statsQueue[m[1]];
+        return send(200, q && q.length > 1 ? q.shift() : q?.[0] ?? stats(5, 5));
+      }
+      return false;
+    },
   });
-  await new Promise((resolve) => server.listen(listen, resolve));
-  return { ...state, server, state, close: () => new Promise((r) => server.close(r)) };
 }
 
 before(async () => {
@@ -354,7 +346,7 @@ test('switched on: listed when socketPath or host is usable; an invalid section 
   };
   const a = await on({ socketPath: sock() });
   assert.ok(a.r.protocols().includes('docker'));
-  assert.match(a.log.text(), /docker: reading the Docker engine at .*(d\.sock|sgw-dk-\d+)/);
+  assert.match(a.log.text(), /docker: reading the Docker engine at .*(d\.sock|sgw-dk-d-\d+)/);
   const inst = a.r.forProtocol('docker');
   const h = await inst.open(makeDevice({ protocol: 'docker', conn: { container: 'web' } }));
   assert.deepEqual((await inst.read(h, tags('running'), { reason: 'interval', signal: new AbortController().signal })).values, { running: 1 });
@@ -363,6 +355,129 @@ test('switched on: listed when socketPath or host is usable; an invalid section 
   assert.ok(!bad.r.protocols().includes('docker'));
   bad.r.forProtocol('docker');
   assert.equal(bad.log.lines.filter((l) => l.level === 'error' && /TLS to the engine is not supported/.test(l.msg)).length, 1, 'logged at start, not again on create');
+});
+
+// ─── container names in the capability report ────────────────────────────────────────────
+
+const LISTED = ['booting', 'long-dead', 'new', 'newer-engine', 'paused', 'sick', 'stopped', 'web'];
+const dockerRegistry = (docker, { clock = realClock, log = createCaptureLog() } = {}) => createDriverRegistry({ config: { gateway: 'gw-test-1', docker }, home: dir, log, clock })
+  .then((r) => ({ r, log }));
+
+test('pickContainerNames: as docker ps -a shows them — no "/", only valid names, de-duplicated, sorted, at most 100', () => {
+  assert.deepEqual(pickContainerNames(LIST), LISTED);
+  const odd = [
+    { Names: ['/web', '/proxy/web-link'] }, // a legacy link alias has a "/" inside: dropped
+    { Names: ['/web'] },
+    { Names: ['/Zeta', '/alpha.1', 'no-slash'] },
+    { Names: ['/-flag', '/.hidden', '/has space', `/${'x'.repeat(129)}`, '/', 42, null] },
+    { Names: 'not-a-list' },
+    { Id: 'no-names' },
+    null,
+  ];
+  assert.deepEqual(pickContainerNames(odd), ['Zeta', 'alpha.1', 'no-slash', 'web']);
+  assert.deepEqual(pickContainerNames({ not: 'a list' }), []);
+  const many = Array.from({ length: 150 }, (_, i) => ({ Names: [`/c${String(149 - i).padStart(3, '0')}`] }));
+  const names = pickContainerNames(many);
+  assert.equal(names.length, DOCKER_NAME_REPORT.maxNames);
+  assert.deepEqual([names[0], names.at(-1)], ['c000', 'c099'], 'the first 100 in order');
+});
+
+test('switched on: refreshCapabilities puts the container names in sensorModels.docker — one list request, names only', async () => {
+  const { r, log } = await dockerRegistry({ socketPath: sock() });
+  assert.ok(r.protocols().includes('docker'));
+  assert.deepEqual(r.capabilities().sensorModels, {}, 'nothing until the list was read');
+  const n = engine.requests.length;
+  assert.equal(await r.refreshCapabilities(), true);
+  assert.deepEqual(engine.requests.slice(n), ['GET /containers/json?all=1']);
+  assert.deepEqual(r.capabilities().sensorModels, { docker: LISTED });
+  assert.equal(log.lines.filter((l) => /docker: reporting the names of 8 containers to the platform/.test(l.msg)).length, 1);
+  assert.equal(await r.refreshCapabilities(), false, 'the same list is no change');
+  assert.ok(!JSON.stringify([r.capabilities(), log.lines]).includes(SECRET), 'labels never surface');
+  assert.equal(await r.refreshCapabilities({ protocols: new Set(['host']) }), false);
+  assert.equal(engine.requests.length, n + 2, 'no Docker device asked about: no request');
+  try {
+    // A container created, one removed, one renamed.
+    engine.state.list = [...LIST.filter((c) => c.Id !== 'a' && c.Id !== 'b'), { Id: 'z', Names: ['/added'], State: 'created' }, { Id: 'b', Names: ['/renamed'], State: 'exited' }];
+    assert.equal(await r.refreshCapabilities({ protocols: new Set(['docker']) }), true);
+    assert.deepEqual(r.capabilities().sensorModels.docker, ['added', 'booting', 'long-dead', 'new', 'newer-engine', 'paused', 'renamed', 'sick']);
+    // The engine failing later keeps the last list (said once).
+    engine.state.override = (req, res) => { res.writeHead(500); res.end('{}'); };
+    assert.equal(await r.refreshCapabilities(), false);
+    assert.equal(await r.refreshCapabilities(), false);
+    assert.deepEqual(r.capabilities().sensorModels.docker, ['added', 'booting', 'long-dead', 'new', 'newer-engine', 'paused', 'renamed', 'sick']);
+    assert.equal(log.lines.filter((l) => l.level === 'warn' && /could not list the containers \(docker\/api_error: .*\); keeping the last list/.test(l.msg)).length, 1);
+  } finally {
+    engine.state.list = LIST;
+    engine.state.override = null;
+  }
+  const empty = await dockerRegistry({ socketPath: sock() });
+  engine.state.list = [];
+  try {
+    assert.equal(await empty.r.refreshCapabilities(), true);
+    assert.deepEqual(empty.r.capabilities().sensorModels, { docker: [] }, 'an engine with no containers: an empty list');
+  } finally {
+    engine.state.list = LIST;
+  }
+});
+
+test('"reportContainers": false keeps the names out and asks the engine nothing; a value that is not a boolean counts as false', async () => {
+  for (const [reportContainers, warned] of [[false, 0], ['false', 1], [0, 1]]) {
+    const { r, log } = await dockerRegistry({ socketPath: sock(), reportContainers });
+    const n = engine.requests.length;
+    assert.equal(await r.refreshCapabilities(), false);
+    assert.equal(engine.requests.length, n);
+    assert.ok(r.protocols().includes('docker'), 'still listed: devices still read');
+    assert.deepEqual(r.capabilities().sensorModels, {});
+    assert.equal(log.lines.filter((l) => l.level === 'warn' && /"docker\.reportContainers" in config\.json must be true or false/.test(l.msg)).length, warned);
+  }
+  for (const reportContainers of [true, null]) {
+    const { r } = await dockerRegistry({ socketPath: sock(), reportContainers });
+    assert.equal(await r.refreshCapabilities(), true);
+    assert.deepEqual(r.capabilities().sensorModels, { docker: LISTED });
+  }
+});
+
+test('switched off: no discovery, no key, no request', async () => {
+  for (const docker of [{}, undefined, { reportContainers: true }]) {
+    const { r } = await dockerRegistry(docker);
+    const n = engine.requests.length;
+    assert.equal(await r.refreshCapabilities(), false);
+    assert.equal(engine.requests.length, n);
+    assert.ok(!r.protocols().includes('docker'));
+    assert.deepEqual(r.capabilities().sensorModels, {});
+  }
+});
+
+test('the engine down when the list is taken: docker listed without names, said once', async () => {
+  const { r, log } = await dockerRegistry({ socketPath: join(dir, 'missing.sock') });
+  assert.equal(await r.refreshCapabilities(), false);
+  assert.equal(await r.refreshCapabilities(), false);
+  assert.ok(r.protocols().includes('docker'));
+  assert.deepEqual(r.capabilities().sensorModels, {});
+  assert.equal(log.lines.filter((l) => l.level === 'warn' && /could not list the containers \(docker\/no_socket: cannot reach the Docker engine .*\); reporting docker without container names/.test(l.msg)).length, 1);
+});
+
+test('a slow engine: the list is given up after 2 s and docker stays listed without names', async () => {
+  const clock = createFakeClock(NOW);
+  engine.state.override = () => { /* never answers */ };
+  try {
+    const { r } = await dockerRegistry({ socketPath: sock() }, { clock });
+    const n = engine.requests.length;
+    let settled = false;
+    const p = r.refreshCapabilities().then((v) => { settled = true; return v; });
+    await waitFor(() => engine.requests.length > n, { what: 'the list request' });
+    assert.deepEqual(engine.requests.slice(n), ['GET /containers/json?all=1']);
+    clock.advance(DOCKER_NAME_REPORT.timeoutMs - 1);
+    await sleep(5);
+    assert.equal(settled, false);
+    clock.advance(1);
+    assert.equal(await p, false);
+    assert.deepEqual(r.capabilities().sensorModels, {});
+    assert.ok(r.protocols().includes('docker'));
+    assert.equal(clock.pending(), 0, 'no timer left behind');
+  } finally {
+    engine.state.override = null;
+  }
 });
 
 test('pingDocker for diagnostics', async () => {
