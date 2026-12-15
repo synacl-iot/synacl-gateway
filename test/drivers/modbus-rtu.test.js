@@ -380,7 +380,7 @@ test('a reply cut short is modbus/crc; stray bytes ahead of a frame and a reply 
   assert.equal(r.reason, 'modbus/crc', 'bytes arrived, no whole reply');
   port.emit = emit;
   // Half a reply is not a reply: the rest may still come, so the unit is left alone for a while.
-  assert.equal((await read(drv, h, device)).reason, 'modbus/timeout');
+  assert.deepEqual((await read(drv, h, device)).errors, { a: 'modbus/timeout' });
   await sleep(QUARANTINE);
   assert.deepEqual((await read(drv, h, device)).values, { a: 5 });
   await drv.close(h);

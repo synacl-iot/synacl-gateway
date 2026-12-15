@@ -571,3 +571,215 @@ test('the 3.5-character silence is kept before every request', async () => {
   assert.equal(line.collisions, 0);
   await Promise.all(handles.map((h) => drv.close(h)));
 });
+
+// ─── Second review: the mechanisms above, attacked ──────────────────────────────────────────
+
+test('an echo seen once stays known: a read whose echo came back damaged does not make the next write trust one copy', async () => {
+  const unit = createUnit({ holding: { 0: 1, 3: 0 } });
+  const { drv, line } = setup({ units: { 1: unit } });
+  line.echo = true;
+  const d = dev(tagsAt(0));
+  const h = await drv.open(d);
+  await read(drv, h, d); // echo learnt
+  const holder = line.holder;
+  const emit = holder.emit.bind(holder);
+  let garble = true;
+  holder.emit = (ev, buf) => {
+    if (ev === 'data' && garble && buf.length === 8 && buf[1] === 3) { garble = false; const b = Buffer.from(buf); b[3] ^= 1; return emit(ev, b); }
+    return emit(ev, buf);
+  };
+  assert.deepEqual((await read(drv, h, d)).values, { t0: 1 }, 'the read itself is fine: its reply is intact');
+  assert.equal(garble, false);
+  unit.silent = Infinity;
+  const w = await drv.write(h, HR(3, 9));
+  assert.equal(w.ok, false, 'only the echo came back');
+  assert.match(w.error, /may or may not have been carried out/);
+  assert.equal(unit.writes.length, 0);
+
+  // And the other way round: the echo of a WRITE is damaged, the unit's own reply is fine. One
+  // intact copy on an echoing adapter is not an acknowledgement.
+  await sleep(QUARANTINE);
+  unit.silent = 0;
+  garble = false;
+  let hit = false;
+  holder.emit = (ev, buf) => {
+    if (ev === 'data' && !hit && buf.length === 8 && buf[1] === 6) { hit = true; const b = Buffer.from(buf); b[5] ^= 1; return emit(ev, b); }
+    return emit(ev, buf);
+  };
+  const w2 = await drv.write(h, HR(3, 7));
+  assert.equal(hit, true);
+  assert.equal(w2.ok, false);
+  assert.match(w2.error, /may or may not have been carried out/);
+  await drv.close(h);
+});
+
+test('a slow unit whose delay varies: after an answered retry the unit stays closed until the second reply has gone by', async () => {
+  // First reply after 112 ms, later ones after 200 ms (timeout 100): the retry of t0 is answered
+  // by the late first reply at once, and the second reply arrives 200 ms after the retry — well
+  // past "the same delay again". It must not become the value of t1.
+  const unit = createUnit({ holding: { 0: 1111, 1: 2222 }, delayMs: 112 });
+  let n = 0;
+  unit.requests = { push() { n++; unit.delayMs = n === 1 ? 112 : 200; } };
+  const { drv } = setup({ units: { 1: unit } });
+  const d = dev(tagsAt(0, 1));
+  const h = await drv.open(d);
+  const r = await read(drv, h, d);
+  assert.equal(r.values.t0, 1111);
+  assert.notEqual(r.values.t1, 1111, 'hr0\'s second reply under t1');
+  if (r.values.t1 !== undefined) assert.equal(r.values.t1, 2222);
+  await drv.close(h);
+  await sleep(300);
+});
+
+test('a lost frame whose second reply never comes: the unit\'s other tags wait one quarantine, the rest of the line does not', async () => {
+  const unit = createUnit({ holding: { 0: 1, 1: 2 } });
+  const other = createUnit({ holding: { 0: 9 } });
+  const { drv } = setup({ units: { 1: unit, 2: other } });
+  const d = dev(tagsAt(0, 1));
+  const d2 = dev(tagsAt(0), { modbusId: 2 });
+  const h = await drv.open(d);
+  const h2 = await drv.open(d2);
+  await read(drv, h, d);
+  unit.silent = 1;
+  const t0 = Date.now();
+  const p = read(drv, h, d);
+  await sleep(T + 60);
+  const t1 = Date.now();
+  assert.deepEqual((await read(drv, h2, d2)).values, { t0: 9 });
+  assert.ok(Date.now() - t1 < 60, 'another unit is read meanwhile');
+  assert.deepEqual((await p).values, { t0: 1, t1: 2 });
+  const took = Date.now() - t0;
+  assert.ok(took >= T + 5 * T - 20 && took < T + 5 * T + 250, `took ${took} ms: the timeout, then a full quarantine (500 ms), not half a timeout`);
+  await drv.close(h);
+  await drv.close(h2);
+});
+
+test('a lost poll does not keep a write from a healthy unit; the late read reply is thrown away inside the write', async () => {
+  const unit = createUnit({ holding: { 0: 1, 3: 0 } });
+  const { drv, line } = setup({ units: { 1: unit } });
+  const d = dev(tagsAt(0));
+  const h = await drv.open(d);
+  await read(drv, h, d); // echo known (none)
+  unit.silent = 2;
+  assert.equal((await read(drv, h, d)).values.t0, undefined); // the poll and its retry are lost: two replies owed
+  unit.delayMs = 50; // so the acknowledgement is still on its way when the late replies arrive
+  const t0 = Date.now();
+  const w = drv.write(h, HR(3, 9));
+  await waitFor(() => fcs(line).includes(6));
+  // Both "lost" read replies turn up now, ahead of the write's acknowledgement.
+  line.holder.emit('data', Buffer.concat([sealFrame([1, 3, 2, 0x00, 0x01]), sealFrame([1, 3, 2, 0x00, 0x01])]));
+  assert.deepEqual(await w, { ok: true, value: 9 });
+  assert.ok(Date.now() - t0 < 200, 'sent at once, not after the quarantine');
+  assert.deepEqual(unit.writes, [{ fc: 6, addr: 3, value: 9 }]);
+  unit.delayMs = 0;
+  // They were taken out of what the write received, and settled what the unit owed: it reads again at once.
+  assert.deepEqual((await read(drv, h, d)).values, { t0: 1 });
+  // A write that got no reply does keep the next write back: its acknowledgement could be taken for the other's.
+  unit.silent = Infinity;
+  assert.match((await drv.write(h, HR(3, 5))).error, /may or may not/);
+  assert.equal((await drv.write(h, HR(3, 5))).error, 'unit 1 on port "main" has not answered earlier requests; hr3=5 was not sent (modbus/timeout)');
+  await drv.close(h);
+});
+
+test('echo not known and read replies owed: the write waits for the quarantine inside its deadline, then asks and writes', async () => {
+  // The register is silent to the first read made before a write, then answers.
+  const unit = createUnit({ holding: { 3: 0 } });
+  unit.silent = 1;
+  const { drv, line } = setup({ units: { 1: unit } });
+  const h = await drv.open(dev([]));
+  assert.match((await drv.write(h, HR(3, 9))).error, /was not sent/);
+  const t0 = Date.now();
+  assert.deepEqual(await drv.write(h, HR(3, 9)), { ok: true, value: 9 });
+  const took = Date.now() - t0;
+  assert.ok(took >= 5 * T - 30 && took < 5 * T + 200, `waited ${took} ms for the quarantine instead of refusing`);
+  assert.deepEqual(fcs(line), [3, 3, 6]);
+  await drv.close(h);
+
+  // With a deadline shorter than the quarantine it is dropped, and says so.
+  const u2 = createUnit({ holding: { 3: 0 } });
+  u2.silent = 1;
+  const s2 = setup({ units: { 1: u2 }, deps: { writeDeadlineMs: 250 } });
+  const h2 = await s2.drv.open(dev([]));
+  await s2.drv.write(h2, HR(3, 9));
+  const w = await s2.drv.write(h2, HR(3, 9));
+  assert.equal(w.error, 'bus busy: port "main" was not free within 0.25 s; hr3=9 was not sent');
+  assert.deepEqual(fcs(s2.line), [3]);
+  await s2.drv.close(h2);
+});
+
+test('the path is scrubbed before the text is cut, whatever its case, with or without the Windows device prefix', async () => {
+  const long = `/dev/serial/by-path/${'pci-0000:00:14.0-usb-0:2.4.1:1.0-SECRETHUBTOPOLOGY-'.repeat(3)}port0`;
+  for (const [platform, path, osText, secret] of [
+    ['linux', long, `Error: No such file or directory, cannot open ${long}`, /SECRETHUB|by-path/i],
+    ['linux', '/dev/serial/by-id/usb-FTDI_SECRET123-if00-port0', 'Error: Permission denied, cannot open /dev/ttyUSB0 (resolved from /DEV/SERIAL/BY-ID/USB-FTDI_SECRET123-IF00-PORT0)', /SECRET123|ttyUSB0|\/dev\//i],
+    ['win32', 'COM3', 'Opening \\\\.\\COM3: Access denied', /COM3|\\\\\.\\/i],
+    ['win32', '\\\\.\\COM13', 'Opening COM13: File not found', /COM13/i],
+    ['win32', 'com7', 'Opening COM7: File not found', /COM7/i],
+  ]) {
+    const sim = createRtuSim();
+    const line = sim.addPort(path, {});
+    line.openError = osText;
+    const log = createCaptureLog();
+    const drv = createModbusRtuDriver({ load: sim.load, platform }).create(makeCtx({ log, clock: realClock, options: { ports: { main: { path } } } }));
+    const d = dev(tagsAt(0));
+    const h = await drv.open(d);
+    const all = JSON.stringify([await read(drv, h, d), await drv.write(h, HR(3, 9))]) + log.text();
+    assert.doesNotMatch(all, secret, `${platform} ${path.slice(0, 30)}`);
+    assert.match(log.text(), /cannot open port "main": /);
+    assert.doesNotMatch(log.text(), /\\port "main"/, 'no stray device prefix left in front of the name');
+    await drv.close(h);
+  }
+});
+
+test('a write\'s reply wait is capped at 4 s and its send deadline keeps the reply inside the core\'s 10 s', async () => {
+  const sim = createRtuSim();
+  sim.addPort(PATH, {});
+  const mk = (timeoutMs) => createRtuBus({ path: PATH, name: 'main', timeoutMs, clock: realClock, load: sim.load, platform: 'linux' });
+  assert.deepEqual([100, 1000, 4000, 6000, 10000].map((t) => mk(t).writeDeadlineMs), [9400, 8500, 5500, 5500, 5500]);
+  for (const t of [100, 1000, 4000, 10000]) assert.ok(mk(t).writeDeadlineMs + Math.min(t, 4000) <= 10000 - 500, `timeoutMs ${t}`);
+
+  // The cap itself, on the injected clock: timeoutMs 10 s, a dead unit, echo known.
+  const { createFakeClock } = await import('../_support/drivers/helpers.js');
+  const clock = createFakeClock();
+  const unit = createUnit({ holding: { 0: 1 } });
+  sim.addPort('/dev/ttyCAP', { 1: unit });
+  const bus = createRtuBus({ path: '/dev/ttyCAP', name: 'cap', timeoutMs: 10_000, clock, load: sim.load, platform: 'linux' });
+  const settle = async () => { for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r)); };
+  const first = bus.request({ settings: S, request: readRequest(1, 3, 0, 1) });
+  await settle(); clock.advance(5); await settle();
+  await first;
+  unit.silent = Infinity;
+  let outcome = null;
+  bus.request({ settings: S, request: writeRequest(1, 6, 0, 5), write: true }).then(() => { outcome = 'ok'; }, (err) => { outcome = err.code; });
+  await settle(); clock.advance(5); await settle();
+  clock.advance(3900); await settle();
+  assert.equal(outcome, null, 'still waiting at 3.9 s');
+  clock.advance(200); await settle();
+  assert.equal(outcome, 'timeout', 'given up at 4 s, not at the 10 s a read would get');
+  await bus.close();
+});
+
+test('two devices on one unit id: when the unit dies, the one that never gets to ask is not left "reachable"', async () => {
+  const unit = createUnit({ holding: { 0: 1, 1: 2 } });
+  const { drv } = setup({ units: { 1: unit } });
+  const dA = dev([{ name: 'a', mbAddress: 0 }]);
+  const dB = dev([{ name: 'b', mbAddress: 1 }]);
+  const hA = await drv.open(dA);
+  const hB = await drv.open(dB);
+  await read(drv, hA, dA);
+  await read(drv, hB, dB);
+  unit.silent = Infinity;
+  const seen = [];
+  for (let i = 0; i < 4; i++) {
+    const a = await read(drv, hA, dA); // asks (or is refused)
+    await sleep(150);
+    const b = await read(drv, hB, dB); // always inside A's quarantine
+    seen.push([a.reachable, b.reachable]);
+    await sleep(QUARANTINE);
+  }
+  assert.deepEqual(seen[0], [false, true], 'B could not ask; the unit answered a moment ago');
+  assert.deepEqual(seen.slice(2), [[false, false], [false, false]], 'the unit\'s silence is B\'s too, within a quarantine or so');
+  assert.equal(seen[3][1], false);
+  await drv.close(hA);
+  await drv.close(hB);
+});
