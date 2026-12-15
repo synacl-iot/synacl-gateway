@@ -318,7 +318,8 @@ test('a silent unit: modbus/timeout after one retry, then nothing is asked of it
   assert.match(log.text(), /info modbus-rtu: .*all 3 tags read again/);
   dead.silent = 1;
   const r5 = await read(drv, h, device);
-  assert.deepEqual(r5.values, { a: 1, b: 2, c: 3 }, 'one lost reply is retried, and the other tags still read in that round');
+  assert.deepEqual(r5.values, { a: 1 }, 'one lost reply is retried; a second reply may still come, so the other tags wait for the next round');
+  assert.equal(r5.reachable, true);
   assert.equal(line.opens.length, 1);
   assert.doesNotMatch(log.text(), /answered after the reply timeout/, 'a lost reply is not a slow unit');
   await drv.close(h);
