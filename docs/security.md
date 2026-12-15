@@ -91,7 +91,9 @@ A command has the gateway user's permissions. Under the systemd unit it also run
 On a port that is set up, the linked account — and anyone holding the gateway's credential, for writes sent as commands — can make the gateway:
 
 - **read** any coil, discrete input, holding or input register of any unit id (1–247) on that line, at the bus settings the device configuration gives;
-- **write one coil (FC05) or one holding register (FC06)** per command to any unit on that line. A write moves real equipment. It is sent once and never repeated by the gateway, and a reply that does not echo the request is reported as a failure.
+- **write one coil (FC05) or one holding register (FC06)** per command to any unit on that line. A write moves real equipment. It is sent once and never repeated by the gateway; it is dropped, and acknowledged as not sent, when it could not go out within 8 s; and it is acknowledged as done only when the unit's own reply matched it — on an adapter that echoes what it sends, the echo alone is not taken for that reply. A coil takes exactly 0 or 1.
+
+**The port's path does not leave the machine.** Reasons, write acknowledgements and the gateway's log lines — which the linked account can read through the debug report and the live log — name a port by its configured name; where the operating system's own error text contains the path, the name is put in its place. Paths are printed only by `sgw serial` and `sgw doctor`, locally. Values from the platform (a unit id, a parity, a register type, a write value) are checked by type before use, looked up without reaching object prototypes, and cut short wherever they are repeated in a reason or a log line.
 
 What it cannot be made to do: open a port `config.json` does not name; send to unit 0 (broadcast, which every device on the line would act on); write several registers or coils in one request (FC15/FC16); scan the bus for devices; or send any other function code or raw bytes. The read functions and the two single writes are the only frames the driver can build.
 
