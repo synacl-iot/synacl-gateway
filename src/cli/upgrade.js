@@ -1,46 +1,51 @@
 // `synacl-gateway upgrade` — prints the command that upgrades this copy, for the way it was
-// installed. It runs nothing: install.sh, npm and Docker each own their upgrade, and an
-// upgrade that needs sudo is the user's to type.
+// installed. It runs nothing: install.sh, install.ps1, npm and Docker each own their upgrade,
+// and an upgrade that needs sudo is the user's to type.
 
 /** @typedef {import('../core/types.js').CliIO} CliIO */
 
 import { accessSync, constants, existsSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EXIT, parseCommandArgs } from './args.js';
 import { createOutput } from './output.js';
 import { version } from '../index.js';
 
 const INSTALL_URL = 'https://synacl.com/install';
+const INSTALL_PS1 = 'irm https://synacl.com/install.ps1 | iex';
 const IMAGE = 'ghcr.io/synacl-iot/synacl-gateway';
 
 export const USAGE = `Usage: synacl-gateway upgrade
 
 Prints the command that upgrades this copy of synacl-gateway to the latest release, for the
-way it was installed (install.sh, npm or the Docker image). It runs nothing itself.
+way it was installed (install.sh, install.ps1, npm or the Docker image). It runs nothing itself.
 
 Options:
   -h, --help  show this help
 `;
 
 /**
- * How the package at `root` was installed. install.sh builds carry an `install-method` file
- * next to lib/ (the package); everything else is told apart by where the package lives.
- * install.sh puts a user's copy in ~/.local/lib/synacl-gateway and a system-wide one in /opt.
+ * How the package at `root` was installed. Self-contained builds carry an `install-method` file
+ * next to lib/ (the package): `tarball` from install.sh, `zip` from install.ps1 (Windows).
+ * Everything else is told apart by where the package lives. install.sh puts a user's copy in
+ * ~/.local/lib/synacl-gateway and a system-wide one in /opt; install.ps1 always installs for
+ * the user, in %LOCALAPPDATA%\synacl-gateway.
  * @param {{root: string, platform?: string, exists?: (p: string) => boolean, read?: (p: string) => string}} where
- * @returns {{method: 'tarball'|'npm-global'|'npm-local'|'npx'|'docker'|'source'|'unknown',
+ * @returns {{method: 'tarball'|'zip'|'npm-global'|'npm-local'|'npx'|'docker'|'source'|'unknown',
  *   root: string, prefix?: string, system?: boolean, target?: string, node?: string, project?: string}}
  */
 export function detectInstall({ root, platform = process.platform, exists = existsSync, read = (p) => readFileSync(p, 'utf8') }) {
+  const { dirname, join } = platform === 'win32' ? win32 : posix;
   const prefix = dirname(root);
   const marker = join(prefix, 'install-method');
   if (exists(marker)) {
     const [method, ...rest] = read(marker).split('\n').map((l) => l.trim());
+    const info = Object.fromEntries(rest.map((l) => l.split('=')).filter((kv) => kv.length === 2));
     if (method === 'tarball') {
-      const info = Object.fromEntries(rest.map((l) => l.split('=')).filter((kv) => kv.length === 2));
       const system = !/[\\/]\.local[\\/]lib[\\/]synacl-gateway$/.test(prefix);
       return { method: 'tarball', root, prefix, system, target: info.target, node: info.node };
     }
+    if (method === 'zip') return { method: 'zip', root, prefix, system: false, target: info.target, node: info.node };
   }
   const parts = root.split(/[\\/]/).filter(Boolean);
   if (parts.includes('_npx')) return { method: 'npx', root };
@@ -57,13 +62,23 @@ export function detectInstall({ root, platform = process.platform, exists = exis
 /**
  * The lines to print for an install.
  * @param {ReturnType<typeof detectInstall>} inst
- * @param {{writable: (p: string) => boolean, root: boolean}} env
+ * @param {{writable: (p: string) => boolean, root: boolean, platform?: string}} env
  */
-export function upgradeAdvice(inst, { writable, root }) {
-  const sudo = (p) => (!root && !writable(p) ? 'sudo ' : '');
+export function upgradeAdvice(inst, { writable, root, platform = process.platform }) {
+  const windows = platform === 'win32';
+  const { dirname } = windows ? win32 : posix;
+  const sudo = (p) => (!windows && !root && !writable(p) ? 'sudo ' : '');
+  // The line that installs a self-contained build on this kind of machine.
+  const fresh = windows ? `${INSTALL_PS1} (in PowerShell)` : `curl -fsSL ${INSTALL_URL} | sh`;
+  const built = [inst.target, inst.node && `Node.js ${inst.node}`].filter(Boolean).join(', ');
   switch (inst.method) {
+    case 'zip':
+      return {
+        about: `installed by install.ps1 in ${inst.prefix}${built ? ` (${built})` : ''}`,
+        commands: [INSTALL_PS1],
+        after: 'Run it in PowerShell. It replaces this copy in place; stop the gateway first (Ctrl-C, or Stop-ScheduledTask -TaskName synacl-gateway) and start it again afterwards.',
+      };
     case 'tarball': {
-      const built = [inst.target, inst.node && `Node.js ${inst.node}`].filter(Boolean).join(', ');
       let cmd = `curl -fsSL ${INSTALL_URL} | sh`;
       let who = '';
       if (inst.system && !root) cmd = writable(dirname(inst.prefix)) ? `${cmd} -s -- --system` : `curl -fsSL ${INSTALL_URL} | sudo sh`;
@@ -78,7 +93,7 @@ export function upgradeAdvice(inst, { writable, root }) {
       return {
         about: `installed with npm i -g in ${inst.root}`,
         commands: [`${sudo(inst.root)}npm i -g synacl-gateway@latest`],
-        after: 'Then, if it runs as a service: sudo systemctl restart synacl-gateway',
+        after: windows ? 'Then restart the gateway if it is running.' : 'Then, if it runs as a service: sudo systemctl restart synacl-gateway',
       };
     case 'npm-local':
       return {
@@ -89,7 +104,7 @@ export function upgradeAdvice(inst, { writable, root }) {
       return {
         about: 'running from the npx cache',
         commands: ['npx -y synacl-gateway@latest …'],
-        after: `npx -y synacl-gateway@latest always runs the newest release. To install it for good: curl -fsSL ${INSTALL_URL} | sh (or npm i -g synacl-gateway)`,
+        after: `npx -y synacl-gateway@latest always runs the newest release. To install it for good: ${fresh} (or npm i -g synacl-gateway)`,
       };
     case 'docker':
       return {
@@ -106,7 +121,7 @@ export function upgradeAdvice(inst, { writable, root }) {
       return {
         about: `running from ${inst.root}`,
         commands: [],
-        after: `Upgrade it the way it was installed. A fresh install: curl -fsSL ${INSTALL_URL} | sh (or npm i -g synacl-gateway@latest)`,
+        after: `Upgrade it the way it was installed. A fresh install: ${fresh} (or npm i -g synacl-gateway@latest)`,
       };
   }
 }
@@ -130,10 +145,11 @@ export function createUpgradeCommand(deps = {}) {
 
     let root = deps.root ?? fileURLToPath(new URL('../..', import.meta.url));
     try { root = realpathSync(root); } catch { /* keep as given */ }
-    const inst = detectInstall({ root, platform: deps.platform, exists: deps.exists, read: deps.read });
+    const platform = deps.platform ?? process.platform;
+    const inst = detectInstall({ root, platform, exists: deps.exists, read: deps.read });
     const writable = deps.writable ?? ((p) => { try { accessSync(p, constants.W_OK); return true; } catch { return false; } });
     const isRoot = deps.isRoot ?? (typeof process.getuid === 'function' && process.getuid() === 0);
-    const advice = upgradeAdvice(inst, { writable, root: isRoot });
+    const advice = upgradeAdvice(inst, { writable, root: isRoot, platform });
 
     out.line(`synacl-gateway ${version}, ${advice.about}.`);
     if (advice.commands.length) {

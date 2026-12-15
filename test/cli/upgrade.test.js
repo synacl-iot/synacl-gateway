@@ -34,6 +34,32 @@ test('install.sh, system-wide: sudo sh, or --system when /opt is writable, or pl
   assert.match(userCopyAsRoot.out, /as the user who owns \/home\/pi\/\.local\/lib\/synacl-gateway, not as root/);
 });
 
+test('install.ps1 (Windows): the PowerShell line, never sudo', async (t) => {
+  const root = 'C:\\Users\\pi\\AppData\\Local\\synacl-gateway\\lib';
+  const files = fs({ 'C:/Users/pi/AppData/Local/synacl-gateway/install-method': 'zip\ntarget=win-x64\nnode=24.24.0\n' });
+  const inst = detectInstall({ root, platform: 'win32', ...files });
+  assert.deepEqual(inst, { method: 'zip', root, prefix: 'C:\\Users\\pi\\AppData\\Local\\synacl-gateway', system: false, target: 'win-x64', node: '24.24.0' });
+  for (const isRoot of [false, true]) {
+    const { code, out } = await run(t, { root, platform: 'win32', isRoot, ...files });
+    assert.equal(code, EXIT.OK);
+    assert.match(out, /installed by install\.ps1 in C:\\Users\\pi\\AppData\\Local\\synacl-gateway \(win-x64, Node\.js 24\.24\.0\)/);
+    assert.match(out, /^ {2}irm https:\/\/synacl\.com\/install\.ps1 \| iex$/m);
+    assert.match(out, /Stop-ScheduledTask -TaskName synacl-gateway/);
+    assert.doesNotMatch(out, /sudo|curl/);
+  }
+});
+
+test('on Windows: npm -g without sudo, and the PowerShell line as the fresh install', async (t) => {
+  const npm = await run(t, { root: 'C:\\Users\\pi\\AppData\\Roaming\\npm\\node_modules\\synacl-gateway', platform: 'win32', ...fs({}) });
+  assert.match(npm.out, /^ {2}npm i -g synacl-gateway@latest$/m);
+  assert.doesNotMatch(npm.out, /sudo|systemctl/);
+  const npx = await run(t, { root: 'C:\\Users\\pi\\AppData\\Local\\npm-cache\\_npx\\9f86d081\\node_modules\\synacl-gateway', platform: 'win32', ...fs({}) });
+  assert.match(npx.out, /install it for good: irm https:\/\/synacl\.com\/install\.ps1 \| iex \(in PowerShell\)/);
+  const other = await run(t, { root: 'D:\\tools\\gw', platform: 'win32', ...fs({}) });
+  assert.match(other.out, /A fresh install: irm https:\/\/synacl\.com\/install\.ps1 \| iex/);
+  assert.doesNotMatch(other.out, /curl/);
+});
+
 test('npm -g: npm i -g synacl-gateway@latest, with sudo when the package is not writable', async (t) => {
   const root = '/usr/lib/node_modules/synacl-gateway';
   assert.match((await run(t, { root, ...fs({}) })).out, /^ {2}sudo npm i -g synacl-gateway@latest$/m);
