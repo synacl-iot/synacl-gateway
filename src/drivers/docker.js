@@ -46,6 +46,8 @@ export const DOCKER_REASONS = Object.freeze({
 export const DOCKER_LIMITS = Object.freeze({ requestTimeoutMs: 5000, maxBodyBytes: 4 * 1024 * 1024 });
 /** The container names in the capability report: how long the list may take, and how many names. */
 export const DOCKER_NAME_REPORT = Object.freeze({ timeoutMs: 2000, maxNames: 100 });
+/** A container device with no tags to read: how often its container is looked for. */
+export const DOCKER_IDLE_CHECK_MS = 10000;
 /** Where the engine usually listens — for messages and docs only: nothing is used unless configured. */
 export const SUGGESTED_DOCKER_SOCKET = Object.freeze({ posix: '/var/run/docker.sock', win32: '//./pipe/docker_engine' });
 
@@ -564,7 +566,30 @@ export function createDockerDriver({ request = http.request, platform = process.
             throw new DriverError(`docker device ${device.id}: conn.container is not a container name or id (letters, digits, "_", "." and "-", starting with a letter or digit, at most 128)`,
               { reason: R.noSuchContainer, code: 'bad-config' });
           }
-          return { deviceId: device.id, container, cpu: null, logged: null };
+          return { deviceId: device.id, container, cpu: null, logged: null, polled: false, checkedAt: null, checking: false };
+        },
+
+        /**
+         * What the last read (or check) found. A container device that is never read — it has no
+         * interval tags yet — would otherwise look healthy for ever, so for one of those this
+         * also asks the engine whether the container exists, in the background and at most every
+         * DOCKER_IDLE_CHECK_MS; the answer shows from the next call on. A device that is being
+         * read costs no extra request.
+         * @param {{deviceId: string, container: string|null, logged: string|null, polled: boolean, checkedAt: number|null, checking: boolean}} handle
+         * @returns {{reachable: boolean, reason?: string}}
+         */
+        status(handle) {
+          if (handle.container && !handle.polled && !handle.checking) {
+            const now = ctx.clock.now();
+            if (handle.checkedAt === null || now - handle.checkedAt >= DOCKER_IDLE_CHECK_MS) {
+              handle.checkedAt = now;
+              handle.checking = true;
+              get(`/containers/${handle.container}/json`)
+                .then(() => { if (!handle.polled) note(handle, null, ''); }, (err) => { if (!handle.polled) unreachable(handle, err, [], {}); })
+                .finally(() => { handle.checking = false; });
+            }
+          }
+          return handle.logged ? { reachable: false, reason: handle.logged } : { reachable: true };
         },
 
         /**
@@ -574,6 +599,7 @@ export function createDockerDriver({ request = http.request, platform = process.
          * @returns {Promise<ReadResult>}
          */
         async read(handle, tags, { signal } = {}) {
+          if (tags.length) handle.polled = true;
           return handle.container ? readContainer(handle, tags, signal) : readEngine(handle, tags, signal);
         },
 
