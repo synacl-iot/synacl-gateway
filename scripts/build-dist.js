@@ -9,9 +9,9 @@
 //     install-method           marker read by `synacl-gateway upgrade`
 //     node-LICENSE             Node.js's LICENSE file, from the same tarball as bin/node
 //
-// and, for win-x64, a zip of the same shape: bin\node.exe and the cmd launchers bin\sgw.cmd and
-// bin\synacl-gateway.cmd (packaging/launcher.cmd, written with CRLF line endings) instead of the
-// sh ones. Then SHA256SUMS, install.sh (packaging/install.sh with this version and the tarball
+// and, for win-x64, a zip of the same shape, except that node.exe is in runtime\ (bin\ goes on
+// the user's PATH, and node should not) and the launchers are the cmd files bin\sgw.cmd and
+// bin\synacl-gateway.cmd (packaging/launcher.cmd, written with CRLF line endings). Then SHA256SUMS, install.sh (packaging/install.sh with this version and the tarball
 // hashes baked in) and install.ps1 (packaging/install.ps1, the same for the zips).
 //
 //   node scripts/build-dist.js                                   every target into dist/
@@ -409,9 +409,10 @@ async function buildTarget(target, { lib, libEntries, out, cache, work, mtime })
   if (windows) {
     const launcher = cmdLauncher();
     bin = [
-      { name: `${top}/bin/node.exe`, type: 'file', src: node.node },
       { name: `${top}/bin/sgw.cmd`, type: 'file', data: launcher },
       { name: `${top}/bin/synacl-gateway.cmd`, type: 'file', data: launcher },
+      { name: `${top}/runtime/`, type: 'dir' },
+      { name: `${top}/runtime/node.exe`, type: 'file', src: node.node },
     ];
   } else {
     const launcher = readFileSync(join(ROOT, 'packaging/launcher.sh'));

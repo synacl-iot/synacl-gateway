@@ -81,7 +81,7 @@ function Install-SynaclGateway {
     } catch { Warn "could not tell Windows that PATH changed; sign out and in again if sgw is not found" }
   }
 
-  # node.exe processes started from this install (a running gateway keeps its files in use).
+  # node.exe processes started from this install, runtime\node.exe (a running gateway keeps its files in use).
   function Get-RunningFrom([string]$dir) {
     $found = @()
     foreach ($p in @(Get-Process -Name node -ErrorAction SilentlyContinue)) {
@@ -209,7 +209,7 @@ function Install-SynaclGateway {
       try { Add-Type -AssemblyName System.IO.Compression.FileSystem } catch { }
       try { [IO.Compression.ZipFile]::ExtractToDirectory($zip, $stage) } catch { throw "could not unpack $file ($($_.Exception.Message))" }
       $new = Join-Path $stage "sgw-$version-$target"
-      foreach ($f in 'bin\node.exe', 'bin\sgw.cmd', 'bin\synacl-gateway.cmd', 'lib\bin\synacl-gateway.js', 'install-method') {
+      foreach ($f in 'runtime\node.exe', 'bin\sgw.cmd', 'bin\synacl-gateway.cmd', 'lib\bin\synacl-gateway.js', 'install-method') {
         if (-not (Test-Path -LiteralPath (Join-Path $new $f))) { throw "$file does not contain a synacl-gateway build (no $f)" }
       }
       $ran = Invoke-Quiet (Join-Path $new 'bin\sgw.cmd') @('--version')

@@ -146,18 +146,20 @@ test('install.ps1 template: ASCII, everything inside one function called on the 
   assert.deepEqual(text.match(/^.*\bexit\b.*$/gm).filter((l) => !/^\s*#/.test(l)), ['    if ($fromFile) { exit 1 }']);
   assert.doesNotMatch(text, /Read-Host|-Confirm(?!:`?\$false)|\$host\.UI\.Prompt/i);
   assert.match(text, /\$env:LOCALAPPDATA 'synacl-gateway'/);
+  assert.match(text, /'runtime\\node\.exe', 'bin\\sgw\.cmd', 'bin\\synacl-gateway\.cmd'/, 'node.exe is checked in runtime\\, not bin\\');
+  assert.doesNotMatch(text, /bin\\node\.exe/);
   assert.match(text, /\[Microsoft\.Win32\.Registry\]::CurrentUser/, 'the user PATH, never the machine PATH');
   assert.doesNotMatch(text, /LocalMachine|'Machine'|HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'\s*-Name\s+Path/);
 });
 
-test('cmd launcher: CRLF line endings, ASCII, runs bin\\node.exe on lib\\bin\\synacl-gateway.js', () => {
+test('cmd launcher: CRLF line endings, ASCII, runs runtime\\node.exe (off PATH) on lib\\bin\\synacl-gateway.js', () => {
   const buf = cmdLauncher();
   const text = buf.toString('latin1');
   assert.doesNotMatch(text, /[^\x09\x0a\x0d\x20-\x7e]/);
   assert.doesNotMatch(text, /(?<!\r)\n/, 'every line ends in CRLF');
   assert.ok(text.endsWith('\r\n'));
   assert.match(text, /^@echo off\r\n/);
-  assert.match(text, /^setlocal\r\ncall :find_self\r\nset "SYNACL_GATEWAY_ARGV0=%name%"\r\n"%dp0%node\.exe" "%dp0%\.\.\\lib\\bin\\synacl-gateway\.js" %\*\r\nexit \/b %ERRORLEVEL%\r\n/m);
+  assert.match(text, /^setlocal\r\ncall :find_self\r\nset "SYNACL_GATEWAY_ARGV0=%name%"\r\n"%dp0%\.\.\\runtime\\node\.exe" "%dp0%\.\.\\lib\\bin\\synacl-gateway\.js" %\*\r\nexit \/b %ERRORLEVEL%\r\n/m);
   assert.match(text, /^:find_self\r\nset "dp0=%~dp0"\r\nset "name=%~n0"\r\nexit \/b\r\n$/m);
   assert.doesNotMatch(text, /^(?!rem ).*\btitle\b/m, 'the console title is left alone');
 });

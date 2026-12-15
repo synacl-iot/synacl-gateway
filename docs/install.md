@@ -129,7 +129,7 @@ It never asks a question. The script runs only once it has been downloaded compl
 | Commands | `sgw.cmd` and `synacl-gateway.cmd` in `%LOCALAPPDATA%\synacl-gateway\bin\`, which is on your user `PATH` |
 | Settings, state and buffer | `%USERPROFILE%\.synacl-gateway` (or `%SYNACL_GATEWAY_HOME%`), as with any other install |
 
-The program folder holds `bin\node.exe` (the official Node.js 24 binary, unmodified), the two `.cmd` launchers, `lib\` (the npm package as published, with its production dependencies), `install-method` and `node-LICENSE`. Because `bin` is on your `PATH`, a terminal without another Node.js earlier on `PATH` finds this `node.exe` when you type `node` (there is no `npm` beside it).
+The program folder holds `bin\` with the two `.cmd` launchers, `runtime\node.exe` (the official Node.js 24 binary, unmodified), `lib\` (the npm package as published, with its production dependencies), `install-method` and `node-LICENSE`. Only `bin\` is on your `PATH`, so nothing called `node` is added to it, and a Node.js you already have is left alone.
 
 Parameters need the scriptblock form, since `| iex` cannot pass any:
 

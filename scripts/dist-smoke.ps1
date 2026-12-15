@@ -20,6 +20,7 @@ $Dist = (Resolve-Path -LiteralPath $Dist).Path
 $file = "sgw-$Version-win-x64.zip"
 $prefix = Join-Path $env:LOCALAPPDATA 'synacl-gateway'
 $bin = Join-Path $prefix 'bin'
+$nodeExe = Join-Path $prefix 'runtime\node.exe'
 $gwHome = Join-Path $env:USERPROFILE '.synacl-gateway'
 $port = 8765
 $base = "http://127.0.0.1:$port"
@@ -123,7 +124,7 @@ try {
 
   Step 'the serial port binding loads and lists ports'
   $binding = Join-Path $prefix 'lib\node_modules\@serialport\bindings-cpp'
-  Run (Join-Path $bin 'node.exe') '-e', "const b = require(process.argv[1]); b.autoDetect().list().then((p) => console.log('ok', process.platform, process.arch, p.length, 'ports'))", $binding | Out-Null
+  Run $nodeExe '-e', "const b = require(process.argv[1]); b.autoDetect().list().then((p) => console.log('ok', process.platform, process.arch, p.length, 'ports'))", $binding | Out-Null
 
   Step 'service: no Windows service, a pointer to Task Scheduler'
   $svc = Run sgw 'service', 'install' -Expect 2
@@ -136,7 +137,7 @@ try {
   if (Get-ChildItem -LiteralPath $env:LOCALAPPDATA -Filter '.sgw-*' -Force) { Fail 'a staging folder was left behind' }
 
   Step 'a program running from the install refuses the upgrade, and the install stays'
-  $node = Start-Process -FilePath (Join-Path $bin 'node.exe') -ArgumentList '-e', 'setTimeout(()=>{},600000)' -PassThru -WindowStyle Hidden
+  $node = Start-Process -FilePath $nodeExe -ArgumentList '-e', 'setTimeout(()=>{},600000)' -PassThru -WindowStyle Hidden
   try {
     Start-Sleep -Seconds 1
     $r = Invoke-Installer
