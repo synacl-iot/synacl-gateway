@@ -1,12 +1,15 @@
 // The gateway lifecycle over a real socket: an in-process aedes broker with per-gateway ACL
 // hooks, the cloud as an ordinary MQTT client, the real core modules, a deterministic host
-// driver, and a manual clock for every gateway timer (network I/O stays real).
+// driver (plus the docker driver against a stub engine for the container names in the capability
+// report), and a manual clock for every gateway timer (network I/O stays real).
 
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createGateway } from '../../src/core/gateway.js';
+import { createGateway, CAPS_RECHECK_MS } from '../../src/core/gateway.js';
+import { dockerDriver } from '../../src/drivers/docker.js';
 import { createValidators } from '../../src/core/schemas.js';
 import { fnv1a32 } from '../../src/core/fnv.js';
 import { LockHeldError } from '../../src/core/state.js';
@@ -14,6 +17,7 @@ import { version as pkgVersion } from '../../src/index.js';
 import { startBroker, waitFor } from '../_support/core-sync/broker.js';
 import { createFakeClock, createScriptedPlatform, createMemoryLogger, flush } from '../_support/core-sync/helpers.js';
 import { GW, PREFIX, DEV, fakeHostDriver, hostConfigBytes, gatewayConfig, tempHome } from '../_support/core-sync/fixtures.js';
+import { engineSocket, startEngine } from '../_support/drivers/docker-engine.js';
 
 const validators = createValidators();
 const cleanups = [];
@@ -21,7 +25,7 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()().catch(() => {});
 });
 
-async function setup({ users, configOver = {}, bytes = hostConfigBytes(), answer = true, home = tempHome() } = {}) {
+async function setup({ users, configOver = {}, bytes = hostConfigBytes(), answer = true, home = tempHome(), extraDrivers = [] } = {}) {
   const clock = createFakeClock(Date.UTC(2026, 0, 1));
   const broker = await startBroker({
     users: users ?? { '123456': { password: 'gw-secret-pw', prefix: PREFIX }, backend: { password: 'backend-pw' } },
@@ -39,7 +43,7 @@ async function setup({ users, configOver = {}, bytes = hostConfigBytes(), answer
       if (reply) cloud.client.publish(`${PREFIX}/config/push`, reply, { qos: 1 });
     });
   }
-  const gw = createGateway({ config, home, clock, log, drivers: [driver.def], random: () => 0.5 });
+  const gw = createGateway({ config, home, clock, log, drivers: [driver.def, ...extraDrivers], random: () => 0.5 });
   const t = {
     broker, clock, log, driver, config, cloud, platform, gw, home,
     /** Client publishes from the gateway (its Last Will excluded), by topic suffix. */
@@ -380,4 +384,151 @@ test('the broker password is redacted from every log line', { timeout: 20000 }, 
   await startSynced(t);
   await t.gw.stop();
   assert.equal(t.log.text().includes('gw-secret-pw'), false);
+});
+
+// ─── Docker container names in the capability report ────────────────────────────────────
+
+const DOCKER_DEV = '66f1a2b3c4d5e6f708192a52';
+
+/** A stub Docker engine (unix socket, or a named pipe on Windows) with `list`; closed after the test. */
+async function dockerEngine(list) {
+  const dir = mkdtempSync(join(tmpdir(), 'sgw-gw-dk-'));
+  const socket = engineSocket(dir, 'gw');
+  const e = await startEngine(socket, {
+    list,
+    handle: (req, send) => (/^\/containers\/[^/]+\/json$/.test(req.url) ? send(200, { State: { Status: 'running', Running: true } }) : false),
+  });
+  cleanups.push(async () => { await e.close(); rmSync(dir, { recursive: true, force: true }); });
+  return { ...e, socket, lists: () => e.requests.filter((r) => r === 'GET /containers/json?all=1').length };
+}
+
+/** The host device plus a Docker device reading container "web". */
+const dockerConfigBytes = () => Buffer.from(JSON.stringify({
+  devices: [
+    { _id: DEV, protocol: 'host', conn: { sampleIntervalMs: 5000 }, tags: [{ name: 'cpu_load', metric: 'cpu.load' }] },
+    { _id: DOCKER_DEV, protocol: 'docker', conn: { container: 'web', sampleIntervalMs: 10000 }, tags: [{ name: 'running', metric: 'running' }] },
+  ],
+  success: true,
+}));
+
+const reportsOf = (t) => t.pubs('firmware/response').map((p) => JSON.parse(p.payload));
+
+test('Docker switched on: the first capability report carries the container names, and so does the one after a SIGHUP restart', { timeout: 20000 }, async () => {
+  const e = await dockerEngine([{ Names: ['/web'] }, { Names: ['/db'] }, { Names: ['/web'] }, { Names: ['/proxy/db'] }, { Names: ['/Bad name'] }]);
+  // The first list answers late (in real time; the 2 s cap runs on the gateway's manual clock), so
+  // the report has to wait for it rather than win the race by being slower.
+  e.state.override = (req, res) => {
+    if (req.url !== '/containers/json?all=1') return false;
+    e.state.override = null;
+    setTimeout(() => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(e.state.list)); }, 150);
+    return true;
+  };
+  const t = await setup({ configOver: { docker: { socketPath: e.socket } }, extraDrivers: [dockerDriver] });
+  await t.gw.start();
+  await waitFor(() => t.pubs('firmware/response').length === 1, 'capability report');
+  assert.deepEqual(t.pubs().map((p) => p.topic.slice(PREFIX.length + 1)), ['status', 'firmware/response'], 'the usual order');
+  const [caps] = reportsOf(t);
+  assert.ok(validators.validate('firmware-response', caps).ok);
+  assert.ok(caps.protocols.includes('docker'));
+  assert.deepEqual(caps.sensorModels, { docker: ['db', 'web'] }, 'sorted, de-duplicated, valid names only');
+  assert.equal(e.lists(), 1);
+
+  e.state.list = [...e.state.list, { Names: ['/cache'] }];
+  assert.equal(await t.gw.reload({ ...t.config, docker: { socketPath: e.socket, reportContainers: true } }), 'restarted');
+  await waitFor(() => t.pubs('firmware/response').length === 2, 'the report after the restart');
+  assert.deepEqual(reportsOf(t)[1].sensorModels, { docker: ['cache', 'db', 'web'] }, 'taken again at the restart');
+  assert.equal(e.lists(), 2);
+});
+
+test('Docker off: no docker protocol and no sensorModels.docker; "reportContainers": false: docker listed, no names, the engine never asked', { timeout: 20000 }, async () => {
+  const e = await dockerEngine([{ Names: ['/web'] }]);
+  for (const [docker, listed] of [[{}, false], [{ socketPath: e.socket, reportContainers: false }, true]]) {
+    const t = await setup({ configOver: { docker }, extraDrivers: [dockerDriver] });
+    await startSynced(t);
+    const [caps] = reportsOf(t);
+    assert.equal(caps.protocols.includes('docker'), listed, JSON.stringify(docker));
+    assert.deepEqual(caps.sensorModels, {});
+    assert.equal(await t.gw.reload({ ...t.config }), 'requested');
+    await t.step(1000);
+    await t.gw.stop();
+  }
+  assert.equal(e.requests.length, 0, 'not at start, not on SIGHUP');
+});
+
+test('the engine down at start: the gateway starts, syncs, and reports docker without names', { timeout: 20000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sgw-gw-dk-'));
+  cleanups.push(async () => rmSync(dir, { recursive: true, force: true }));
+  const t = await setup({ configOver: { docker: { socketPath: engineSocket(dir, 'missing') } }, extraDrivers: [dockerDriver] });
+  await startSynced(t);
+  const [caps] = reportsOf(t);
+  assert.ok(caps.protocols.includes('docker'));
+  assert.deepEqual(caps.sensorModels, {});
+  assert.ok(validators.validate('firmware-response', caps).ok);
+  assert.equal(t.log.lines.filter((l) => l.level === 'warn' && /could not list the containers .*reporting docker without container names/.test(l.msg)).length, 1);
+});
+
+test('a slow engine: start-up and the heartbeat do not wait; the report waits at most 2 s after start, then has docker without names', { timeout: 20000 }, async () => {
+  const e = await dockerEngine([{ Names: ['/web'] }]);
+  e.state.override = () => { /* never answers */ };
+  const t = await setup({ configOver: { docker: { socketPath: e.socket } }, extraDrivers: [dockerDriver] });
+  await t.gw.start();
+  await waitFor(() => t.pubs('status').length === 1, 'the heartbeat');
+  await waitFor(() => e.lists() === 1, 'the list request');
+  await flush();
+  assert.equal(t.pubs('firmware/response').length, 0, 'the report waits for the list ...');
+  await t.step(1000);
+  assert.equal(t.pubs('firmware/response').length, 0);
+  await t.step(1000);
+  await waitFor(() => t.pubs('firmware/response').length === 1, '... until 2 s after start');
+  const [caps] = reportsOf(t);
+  assert.ok(caps.protocols.includes('docker'));
+  assert.deepEqual(caps.sensorModels, {});
+  await t.step(2000);
+  await waitFor(() => t.pubs('config/request').length >= 1, 'config/request still follows');
+});
+
+test('while a Docker device runs, the names are checked once a minute and the report is re-sent only when they changed', { timeout: 30000 }, async () => {
+  assert.equal(CAPS_RECHECK_MS, 60000);
+  const e = await dockerEngine([{ Names: ['/web'] }]);
+  const t = await setup({ configOver: { docker: { socketPath: e.socket } }, extraDrivers: [dockerDriver], bytes: dockerConfigBytes() });
+  await startSynced(t);
+  assert.deepEqual(reportsOf(t).map((c) => c.sensorModels.docker), [['web']]);
+  assert.equal(e.lists(), 1);
+
+  await t.step(60000, 2000);
+  await waitFor(() => e.lists() === 2, 'the check a minute later');
+  await flush();
+  assert.equal(reportsOf(t).length, 1, 'the same names: not re-sent');
+
+  e.state.list = [{ Names: ['/web'] }, { Names: ['/worker'] }];
+  await t.step(60000, 2000);
+  await waitFor(() => reportsOf(t).length === 2, 're-sent');
+  const again = reportsOf(t)[1];
+  assert.deepEqual(again.sensorModels, { docker: ['web', 'worker'] });
+  assert.ok(validators.validate('firmware-response', again).ok);
+  assert.deepEqual({ ...again, sensorModels: null }, { ...reportsOf(t)[0], sensorModels: null }, 'the full report, nothing else changed');
+  assert.equal(e.lists(), 3);
+
+  await t.step(60000, 2000);
+  await waitFor(() => e.lists() === 4, 'the next check');
+  await flush();
+  assert.equal(reportsOf(t).length, 2);
+});
+
+test('with no Docker device there is no minute check; a SIGHUP takes the list again and re-sends the report when it changed', { timeout: 30000 }, async () => {
+  const e = await dockerEngine([{ Names: ['/web'] }]);
+  const t = await setup({ configOver: { docker: { socketPath: e.socket } }, extraDrivers: [dockerDriver] });
+  await startSynced(t);
+  await t.step(180000, 5000);
+  assert.deepEqual(e.requests, ['GET /containers/json?all=1'], 'only the list taken at start: no engine calls without a Docker device');
+
+  assert.equal(await t.gw.reload({ ...t.config }), 'requested');
+  await waitFor(() => e.lists() === 2, 'the list on SIGHUP');
+  await flush();
+  assert.equal(reportsOf(t).length, 1, 'the same names: not re-sent');
+
+  e.state.list = [{ Names: ['/web'] }, { Names: ['/new-one'] }];
+  assert.equal(await t.gw.reload({ ...t.config }), 'requested');
+  await waitFor(() => reportsOf(t).length === 2, 're-sent after SIGHUP');
+  assert.deepEqual(reportsOf(t)[1].sensorModels, { docker: ['new-one', 'web'] });
 });

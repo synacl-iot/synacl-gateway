@@ -9,7 +9,10 @@
 //           broker rejected the credentials).
 // ONLINE    subscribe the 7 filters and check the SUBACK → heartbeat → capability report →
 //           config/request 2 s later → presence timers → queued alerts → buffer replay once the
-//           connection has been stable for 10 s.
+//           connection has been stable for 10 s. What drivers discover asynchronously (docker:
+//           the container names) starts at BOOT; the first report waits for it, ≤2 s after BOOT.
+//           Re-checked every minute while online, only for drivers with a configured device, and
+//           on SIGHUP; the report is re-sent when it changed.
 // OFFLINE   timers that talk to the platform stop; devices keep reading into the buffer.
 // SHUTDOWN  retained {"online":false} at QoS 1 (≤2 s), clean DISCONNECT, close drivers, save
 //           state, release the lock.
@@ -43,6 +46,8 @@ export const STABLE_BEFORE_DRAIN_MS = 10000;
 export const TAKEOVER_WINDOW_MS = 5000;
 export const TAKEOVER_DROPS = 3;
 export const RUNTIME_EVERY_MS = 10000;
+/** How often discovered capabilities (docker container names) are checked again while online. */
+export const CAPS_RECHECK_MS = 60000;
 const GOODBYE_TIMEOUT_MS = 2000;
 const END_TIMEOUT_MS = 3000;
 const SCHEDULER_STOP_TIMEOUT_MS = 10000;
@@ -219,7 +224,7 @@ export function createGateway({ config, home, transport, clock = realClock, driv
       connectedSince: null,
       lastHeartbeatAt: null,
       devices: /** @type {DeviceSpec[]} */ ([]),
-      timers: { reconnect: null, drainStart: null, drain: null, runtime: null },
+      timers: { reconnect: null, drainStart: null, drain: null, runtime: null, caps: null },
       abort: new AbortController(),
       listeners: null,
     };
@@ -260,6 +265,11 @@ export function createGateway({ config, home, transport, clock = realClock, driv
       registry = await f.createDriverRegistry(opts);
     }
     c.registry = registry;
+    // Started now, awaited only by the first capability report: never by start-up or the devices.
+    // The registry bounds it (2 s) and it never rejects; an injected registry may not have it.
+    c.discovery = Promise.resolve()
+      .then(() => (typeof registry.refreshCapabilities === 'function' ? registry.refreshCapabilities() : false))
+      .catch(() => false);
 
     c.backfill = createBackfill({ dir: state.backfillDir, clock, log: sys, limits: cfg.backfill ?? {} });
     const publisher = f.createPublisher({ transport: tr, topics, validators, backfill: c.backfill, clock, log: L, strict: false });
@@ -295,9 +305,10 @@ export function createGateway({ config, home, transport, clock = realClock, driv
       publisher, log: L, clock, version,
       snapshot: () => ({ configHash: c.configSync.currentHash(), connected: tr.connected, devices: c.scheduler.snapshot() }),
     });
-    c.caps = f.buildCapabilities({ version, gatewayId: cfg.gateway, drivers: registry, configCap: cfg.configCap ?? null });
+    // Built when sent, so every report carries what the drivers know then.
+    c.caps = () => f.buildCapabilities({ version, gatewayId: cfg.gateway, drivers: registry, configCap: cfg.configCap ?? null });
     c.commands = f.createCommands({
-      scheduler: c.scheduler, debug: c.debug, capabilities: c.caps, publisher, log: L, clock, validators,
+      scheduler: c.scheduler, debug: c.debug, capabilities: async () => { await c.discovery; return c.caps(); }, publisher, log: L, clock, validators,
       lifecycle: {
         restart: () => api.restart(),
         resetConfig: () => resetConfig(c),
@@ -441,10 +452,13 @@ export function createGateway({ config, home, transport, clock = realClock, driv
 
     await c.presence.heartbeatNow().catch((err) => c.net.warn('heartbeat failed', { error: err?.message }));
     if (!live()) return;
-    await c.publisher.gateway('gateway.firmware-response', c.caps);
+    await c.discovery;
+    if (!live()) return;
+    await c.publisher.gateway('gateway.firmware-response', c.caps());
     if (!live()) return;
     c.configSync.onConnected();
     c.presence.start();
+    c.timers.caps = clock.setInterval(() => { recheckCapabilities(c, gen, { inUseOnly: true }); }, CAPS_RECHECK_MS);
     await c.thresholds.flushQueued();
     if (!live()) return;
     const wait = Math.max(0, c.connackAt + STABLE_BEFORE_DRAIN_MS - clock.now());
@@ -472,9 +486,29 @@ export function createGateway({ config, home, transport, clock = realClock, driv
     }).catch((err) => c.net.debug('buffered batch not sent', { error: err?.message }));
   }
 
+  /**
+   * Ask the drivers again for what they discover (docker: the container names) and re-send the
+   * capability report when it changed — the same full report the platform gets on every connect,
+   * which it stores in place of the last. `inUseOnly`: only drivers that serve a configured
+   * device (the minute timer), so a gateway with no Docker device makes no engine calls; SIGHUP
+   * asks every driver. Offline, the next connect sends the new report anyway.
+   */
+  async function recheckCapabilities(c, gen, { inUseOnly }) {
+    if (c.stopping || typeof c.registry.refreshCapabilities !== 'function') return;
+    try {
+      const changed = await c.registry.refreshCapabilities(inUseOnly ? { protocols: new Set(c.devices.map((d) => d.protocol)) } : {});
+      if (!changed || c.stopping || gen !== c.gen || c.phase !== 'online') return;
+      c.sys.info('capabilities changed; sending the capability report again');
+      await c.publisher.gateway('gateway.firmware-response', c.caps());
+    } catch (err) {
+      c.sys.debug('capability re-check failed', { error: err?.message ?? String(err) });
+    }
+  }
+
   function clearConnectionTimers(c) {
     if (c.timers.drainStart !== null) { clock.clearTimeout(c.timers.drainStart); c.timers.drainStart = null; }
     if (c.timers.drain !== null) { clock.clearInterval(c.timers.drain); c.timers.drain = null; }
+    if (c.timers.caps !== null) { clock.clearInterval(c.timers.caps); c.timers.caps = null; }
   }
 
   function onClose(c) {
@@ -553,7 +587,7 @@ export function createGateway({ config, home, transport, clock = realClock, driv
     c.gen++;
     for (const [k, t] of Object.entries(c.timers)) {
       if (t === null) continue;
-      if (k === 'drain' || k === 'runtime') clock.clearInterval(t); else clock.clearTimeout(t);
+      if (k === 'drain' || k === 'runtime' || k === 'caps') clock.clearInterval(t); else clock.clearTimeout(t);
       c.timers[k] = null;
     }
     c.configSync.stop();
@@ -606,7 +640,8 @@ export function createGateway({ config, home, transport, clock = realClock, driv
 
     /**
      * SIGHUP. A new config that changes identity, credentials, TLS, drivers or limits → restart
-     * with it; otherwise just ask the platform for the configuration again.
+     * with it; otherwise ask the platform for the configuration again, and the drivers for what
+     * they discover (re-sending the capability report when it changed; not awaited).
      * @param {FileConfig} [newConfig]
      * @returns {Promise<'requested'|'restarted'>}
      */
@@ -619,7 +654,10 @@ export function createGateway({ config, home, transport, clock = realClock, driv
         return 'restarted';
       }
       if (newConfig) cfg = newConfig;
-      ctx?.configSync.requestNow('reload');
+      if (ctx) {
+        ctx.configSync.requestNow('reload');
+        recheckCapabilities(ctx, ctx.gen, { inUseOnly: false });
+      }
       return 'requested';
     }),
 
