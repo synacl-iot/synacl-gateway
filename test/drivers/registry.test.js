@@ -7,9 +7,9 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFil
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createDriverRegistry, BUILTIN_DRIVERS } from '../../src/drivers/index.js';
+import { createDriverRegistry, BUILTIN_DRIVERS, DISCOVER_TIMEOUT_MS } from '../../src/drivers/index.js';
 import { defineDriver } from '../../src/drivers/api.js';
-import { createCaptureLog, makeDevice, realClock, waitFor } from '../_support/drivers/helpers.js';
+import { createCaptureLog, createFakeClock, makeDevice, realClock, waitFor } from '../_support/drivers/helpers.js';
 import { startBroker } from '../_support/drivers/servers.js';
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
@@ -286,4 +286,97 @@ test('closeAll releases the built-ins\' pooled connections', async () => {
   } finally {
     await broker.close();
   }
+});
+
+// ─── asynchronous discovery (a built-in's `discover` from fromConfig) ───────────────────────
+
+/** A built-in serving `disc` whose fromConfig hands the registry `discover`. */
+const discoverer = (discover, { advertise = true } = {}) => defineDriver({
+  apiVersion: 1,
+  name: 'disc',
+  protocols: ['disc'],
+  fromConfig: () => ({ advertise, capabilities: { sensorModels: { base: ['x'] } }, discover }),
+  create: () => ({ async open() { return 1; }, async read() { return { values: {}, reachable: true }; }, async close() {} }),
+});
+const discoveryRegistry = (def, { clock = realClock, signal = new AbortController().signal } = {}) => {
+  const log = createCaptureLog();
+  return createDriverRegistry({ config: { gateway: 'gw-test-1' }, home, log, clock, signal, builtins: [BUILTIN_DRIVERS[0], def] }).then((r) => ({ r, log }));
+};
+const tick = () => new Promise((r) => setImmediate(r));
+
+test('discover: merged into capabilities() by refreshCapabilities, which says whether they changed; a failure keeps the last', async () => {
+  const answers = [
+    { sensorModels: { found: ['a', 'b'] } },
+    { sensorModels: { found: ['a', 'b'] } },
+    new Error('engine down'),
+    { sensorModels: { found: ['c', 7], base: ['y'] }, modbusFormats: true, junk: 1 },
+  ];
+  let calls = 0;
+  const { r } = await discoveryRegistry(discoverer(async ({ signal }) => {
+    assert.ok(signal instanceof AbortSignal);
+    const a = answers[calls++];
+    if (a instanceof Error) throw a;
+    return a;
+  }));
+  assert.equal(calls, 0, 'never run while the registry is built');
+  assert.deepEqual(r.capabilities().sensorModels, { base: ['x'] }, 'fromConfig\'s until something is found');
+  assert.equal(await r.refreshCapabilities(), true);
+  assert.deepEqual(r.capabilities().sensorModels, { base: ['x'], found: ['a', 'b'] });
+  assert.equal(await r.refreshCapabilities(), false, 'the same answer is no change');
+  assert.equal(await r.refreshCapabilities(), false, 'a failure is no change ...');
+  assert.deepEqual(r.capabilities().sensorModels, { base: ['x'], found: ['a', 'b'] }, '... and keeps what was found');
+  assert.equal(await r.refreshCapabilities(), true);
+  assert.deepEqual(r.capabilities(), { modbusFormats: false, sensorModels: { base: ['y'], found: ['c'] } },
+    'sensorModels only, strings only: anything else a discover step returns is ignored');
+  assert.equal(calls, 4);
+});
+
+test('discover: one run at a time, only for the protocols asked about, never for an unlisted driver; nothing to discover is no I/O', async () => {
+  let calls = 0;
+  let release;
+  const { r } = await discoveryRegistry(discoverer(() => { calls++; return new Promise((res) => { release = () => res({ sensorModels: { found: ['a'] } }); }); }));
+  const a = r.refreshCapabilities();
+  const b = r.refreshCapabilities({ protocols: new Set(['disc']) });
+  await tick();
+  assert.equal(calls, 1, 'the second caller shares the run in flight');
+  release();
+  assert.deepEqual(await Promise.all([a, b]), [true, true]);
+  assert.equal(await r.refreshCapabilities({ protocols: new Set(['host']) }), false);
+  assert.equal(calls, 1, 'no device of its protocol: not run');
+
+  let unlistedCalls = 0;
+  const unlisted = await discoveryRegistry(discoverer(async () => { unlistedCalls++; return { sensorModels: { found: ['a'] } }; }, { advertise: false }));
+  assert.equal(await unlisted.r.refreshCapabilities(), false);
+  assert.equal(unlistedCalls, 0, 'a driver left out of the report discovers nothing');
+  assert.deepEqual(unlisted.r.capabilities().sensorModels, {});
+
+  const plain = await registry();
+  assert.equal(await plain.r.refreshCapabilities(), false);
+});
+
+test('discover: bounded by DISCOVER_TIMEOUT_MS (its signal is aborted), and stopped with the registry', async () => {
+  assert.equal(DISCOVER_TIMEOUT_MS, 2000);
+  const clock = createFakeClock();
+  const signals = [];
+  const { r } = await discoveryRegistry(discoverer(({ signal }) => { signals.push(signal); return new Promise(() => {}); }), { clock });
+  let settled = false;
+  const p = r.refreshCapabilities().then((v) => { settled = true; return v; });
+  await tick();
+  clock.advance(DISCOVER_TIMEOUT_MS - 1);
+  await tick();
+  assert.equal(settled, false);
+  clock.advance(1);
+  assert.equal(await p, false);
+  assert.equal(signals[0].aborted, true, 'the hung step is told to stop');
+  assert.deepEqual(r.capabilities().sensorModels, { base: ['x'] });
+  assert.equal(clock.pending(), 0);
+
+  const stop = new AbortController();
+  const stopped = await discoveryRegistry(discoverer(({ signal }) => { signals.push(signal); return new Promise(() => {}); }), { clock, signal: stop.signal });
+  const q = stopped.r.refreshCapabilities();
+  await tick();
+  stop.abort();
+  assert.equal(signals[1].aborted, true, 'the gateway stopping stops it');
+  assert.equal(await q, false, 'at once, without waiting for the time limit');
+  assert.equal(clock.pending(), 0);
 });
