@@ -630,7 +630,10 @@ test('a slow unit whose delay varies: after an answered retry the unit stays clo
   const d = dev(tagsAt(0, 1));
   const h = await drv.open(d);
   const r = await read(drv, h, d);
-  assert.equal(r.values.t0, 1111);
+  // The first reply lands 12 ms after the timeout. Windows timers tick every ~15 ms, so there it
+  // can fall into the pause before the retry and be thrown away: t0 then has no value, which is
+  // also correct. What must hold everywhere is the line after: never hr0's value under t1.
+  if (process.platform !== 'win32' || r.values.t0 !== undefined) assert.equal(r.values.t0, 1111);
   assert.notEqual(r.values.t1, 1111, 'hr0\'s second reply under t1');
   if (r.values.t1 !== undefined) assert.equal(r.values.t1, 2222);
   await drv.close(h);
