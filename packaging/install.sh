@@ -67,7 +67,7 @@ detect_target() {
     Linux) os=linux ;;
     Darwin) os=darwin ;;
     MINGW* | MSYS* | CYGWIN* | Windows_NT)
-      die "Windows is not supported by this installer; install Node.js 20.11 or newer, then: npm i -g synacl-gateway" ;;
+      die "this installer is for Linux and macOS; on Windows (x64) run this in PowerShell: irm https://synacl.com/install.ps1 | iex (or install Node.js 20.11 or newer, then: npm i -g synacl-gateway)" ;;
     *) die "$os is not supported by this installer; use Docker ($DOCKER_IMAGE) or npm (npm i -g synacl-gateway)" ;;
   esac
   case $arch in

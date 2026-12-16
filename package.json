@@ -1,7 +1,7 @@
 {
   "name": "synacl-gateway",
   "version": "0.2.0",
-  "description": "Reference gateway for the Synacl IoT platform: turn any machine with Node.js into a Synacl gateway (host metrics, local MQTT bridge, Modbus TCP).",
+  "description": "Reference gateway for the Synacl IoT platform: turn any machine with Node.js into a Synacl gateway (host metrics, local MQTT bridge, Modbus TCP, serial Modbus RTU).",
   "keywords": [
     "synacl",
     "iot",

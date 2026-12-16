@@ -172,6 +172,7 @@ export function defaultSettings() {
     bridge: { rejectUnauthorized: true },
     exec: { commands: {} },
     docker: {},
+    serial: { ports: {} },
     log: { level: 'info', format: 'auto' },
   };
 }
@@ -180,7 +181,7 @@ export function defaultSettings() {
 export function withDefaults(cfg) {
   const d = defaultSettings();
   const out = { schema: 1, ...d, ...cfg };
-  for (const k of ['tls', 'backfill', 'host', 'bridge', 'exec', 'docker', 'log']) {
+  for (const k of ['tls', 'backfill', 'host', 'bridge', 'exec', 'docker', 'serial', 'log']) {
     out[k] = { ...d[k], ...(isPlainObject(cfg?.[k]) ? cfg[k] : {}) };
   }
   if (!Array.isArray(out.drivers)) out.drivers = [];

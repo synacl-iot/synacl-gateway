@@ -22,7 +22,7 @@ test('config.json is written 0600 in a 0700 home, with every FileConfig key', { 
   assert.equal(statSync(join(home, 'config.json')).mode & 0o777, 0o600);
   const doc = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'));
   assert.deepEqual(Object.keys(doc), ['schema', 'broker', 'tenant', 'gateway', 'username', 'password', 'api', 'tls', 'drivers', 'driverDir',
-    'configCap', 'minIntervalMs', 'backfill', 'host', 'bridge', 'log', 'createdAt', 'exec', 'docker']);
+    'configCap', 'minIntervalMs', 'backfill', 'host', 'bridge', 'log', 'createdAt', 'exec', 'docker', 'serial']);
   assert.deepEqual(doc.backfill, { maxBytes: 67108864, maxAgeHours: 168, batchIntervalMs: 1000 });
   assert.deepEqual(doc.tls, { caFile: null, rejectUnauthorized: true });
   assert.match(io.out(), /Saved .*config\.json/);

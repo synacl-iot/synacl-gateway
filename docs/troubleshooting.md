@@ -195,13 +195,13 @@ The alarm band set on a tag in the app is evaluated by the gateway, in engineeri
 
 The app offers **Host metrics** and **Local MQTT bridge** only on a gateway whose capability report lists them, and only when the protocol is enabled for the account. Start the gateway first, then add the device. `doctor` (signed in) prints `capabilities: host, mqtt-bridge, modbus-tcp` for the gateway and `not enabled for this account: …` for protocols the account cannot use.
 
-`exec` and `docker` are listed only once `config.json` switches them on: `exec` with at least one usable command, `docker` with `docker.socketPath` or `docker.host` ([drivers](drivers.md)). After a `chmod` that fixes `exec/config_insecure`, **restart** the gateway (`sudo systemctl restart synacl-gateway`); a reload acts only on changed settings, and a mode change is not one.
+`exec`, `docker` and `rs485` are listed only once `config.json` switches them on: `exec` with at least one usable command, `docker` with `docker.socketPath` or `docker.host`, `rs485` with a serial port (`sgw serial add <path>`; it also needs the serial library to load, which `doctor` checks) ([drivers](drivers.md)). After a `chmod` that fixes `exec/config_insecure`, **restart** the gateway (`sudo systemctl restart synacl-gateway`); a reload acts only on changed settings, and a mode change is not one.
 
 ## `service` errors
 
 | Message | Fix |
 |---|---|
-| `service install needs Linux with systemd` · `systemd is not running on this machine` | `service` is Linux/systemd only. On macOS and Windows use Docker or keep `run` running another way; `service print` still shows the unit. |
+| `service install needs Linux with systemd` · `systemd is not running on this machine` | `service` is Linux/systemd only. On Windows start `sgw run` with Task Scheduler ([recipe](install.md#run-it-at-sign-in-or-start-up)); on macOS use Docker or keep `run` running another way; `service print` still shows the unit. |
 | `synacl-gateway is running from the npx cache, which npm cleans up — a service pointing there would break.` | `npm i -g synacl-gateway`, then `synacl-gateway service install`. |
 | `no configuration at /home/<user>/.synacl-gateway/config.json` | Run the `init` line as that user first (without `sudo`). |
 | `--user installs a unit for the account running this command; run it without sudo` | Drop the `sudo`. |

@@ -31,6 +31,7 @@ import { modbusTcpDriver } from './modbus-tcp.js';
 import { execDriver } from './exec.js';
 import { CONFIG_FILE, CONFIG_TRUST, configTrust } from '../core/config-trust.js';
 import { dockerDriver } from './docker.js';
+import { modbusRtuDriver } from './modbus-rtu.js';
 
 export { defineDriver, DriverError, apiVersion, validateDriverDefinition } from './api.js';
 export { hostDriver, createHostDriver, describeHostMetrics, createHostSampler, HOST_METRICS } from './host.js';
@@ -38,6 +39,7 @@ export { mqttBridgeDriver, createMqttBridgeDriver } from './mqtt-bridge.js';
 export { modbusTcpDriver, createModbusTcpDriver } from './modbus-tcp.js';
 export { execDriver, createExecDriver, CONFIG_FILE } from './exec.js';
 export { dockerDriver, createDockerDriver, pingDocker } from './docker.js';
+export { modbusRtuDriver, createModbusRtuDriver } from './modbus-rtu.js';
 
 /** @typedef {import('../core/types.js').DriverDefinition} DriverDefinition */
 /** @typedef {import('../core/types.js').DriverInstance} DriverInstance */
@@ -47,12 +49,14 @@ export { dockerDriver, createDockerDriver, pingDocker } from './docker.js';
 /** @typedef {import('../core/types.js').Clock} Clock */
 
 /** The drivers every gateway has, in registration order. */
-export const BUILTIN_DRIVERS = Object.freeze([hostDriver, mqttBridgeDriver, modbusTcpDriver, execDriver, dockerDriver]);
+export const BUILTIN_DRIVERS = Object.freeze([hostDriver, mqttBridgeDriver, modbusTcpDriver, execDriver, dockerDriver, modbusRtuDriver]);
 
 // Which FileConfig section each built-in receives as ctx.options.
-const BUILTIN_OPTIONS = { host: 'host', 'mqtt-bridge': 'bridge', exec: 'exec', docker: 'docker' };
+const BUILTIN_OPTIONS = { host: 'host', 'mqtt-bridge': 'bridge', exec: 'exec', docker: 'docker', 'modbus-rtu': 'serial' };
 
 const REASON_MAX = 128;
+/** The longest a built-in's `discover` step may take before the registry gives up on it. */
+export const DISCOVER_TIMEOUT_MS = 2000;
 /** The platform's `data` / `data-backfill` schema limits: one value more and it rejects the whole message. */
 export const DATA_LIMITS = Object.freeze({ maxValues: 256, maxTagName: 128, maxString: 1024 });
 const cap = (s, n = REASON_MAX) => (typeof s === 'string' ? s : String(s ?? '')).slice(0, n);
@@ -179,6 +183,22 @@ export function linkPackageIntoDriverDir(driverDir, packageRoot = fileURLToPath(
   } catch (err) {
     return { action: 'failed', link, error: err?.message ?? String(err) };
   }
+}
+
+/**
+ * A built-in's capabilities from fromConfig with what its `discover` step found laid over them:
+ * `sensorModels` per bus, arrays of strings only; anything else `found` holds is ignored.
+ * @param {Object} base
+ * @param {any} found
+ * @returns {{sensorModels: Object<string, string[]>}}
+ */
+function withDiscovered(base, found) {
+  const sensorModels = { ...(base?.sensorModels ?? {}) };
+  const add = found && typeof found === 'object' && found.sensorModels && typeof found.sensorModels === 'object' ? found.sensorModels : {};
+  for (const [bus, models] of Object.entries(add)) {
+    if (Array.isArray(models)) sensorModels[bus] = models.filter((m) => typeof m === 'string');
+  }
+  return { ...base, sensorModels };
 }
 
 /** Category for a driver's log lines: Modbus drivers under `modbus`, everything else `sensors`. */
@@ -319,7 +339,8 @@ export async function createDriverRegistry({ config = {}, home, log, clock, sign
   const trust = configTrust(config, { home: gatewayHome });
 
   /** @type {Array<{def: DriverDefinition, source: string, instance: any, failed: boolean,
-   *   advertise?: boolean, capabilities?: Object, options?: Object}>} */
+   *   advertise?: boolean, capabilities?: Object, options?: Object,
+   *   discover?: (opts: {signal: AbortSignal}) => Promise<Object>, baseCapabilities?: Object, discovering?: Promise<boolean>|null}>} */
   const entries = [];
   /** @type {Map<string, (typeof entries)[number]>} */
   const byProtocol = new Map();
@@ -406,21 +427,66 @@ export async function createDriverRegistry({ config = {}, home, log, clock, sign
 
   // A built-in whose place in the capability report depends on its config.json section has
   // `fromConfig(options, {log})` → {advertise, capabilities, options}: exec is listed only when a
-  // usable command is configured, with the command names as sensorModels.exec. Unlisted, it still
+  // usable command is configured, with the command names as sensorModels.exec; modbus-rtu (rs485)
+  // only when a serial port is set up, with the port names as sensorModels.rs485. Unlisted, it still
   // serves its protocol, so a device configured earlier reports why it cannot run.
+  // What can only be learned asynchronously comes from an optional `discover({signal})` →
+  // Promise<capabilities> in that result (docker: the container names as sensorModels.docker). It is
+  // never awaited here: refreshCapabilities() runs it, bounded by DISCOVER_TIMEOUT_MS, and until it
+  // succeeds the entry reports what fromConfig returned.
   for (const entry of serving()) {
     if (entry.source !== 'builtin' || typeof entry.def.fromConfig !== 'function') continue;
     try {
-      const r = entry.def.fromConfig(optionsFor(entry), { log: scopedLog(entry.def) }) ?? {};
+      const r = entry.def.fromConfig(optionsFor(entry), { log: scopedLog(entry.def), clock }) ?? {};
       entry.advertise = r.advertise !== false;
       if (r.capabilities) entry.capabilities = r.capabilities;
       if (r.options) entry.options = r.options;
+      if (entry.advertise && typeof r.discover === 'function') {
+        entry.discover = r.discover;
+        entry.baseCapabilities = entry.capabilities ?? entry.def.capabilities ?? {};
+        entry.capabilities = withDiscovered(entry.baseCapabilities, null);
+      }
     } catch (err) {
       entry.advertise = false;
       baseLog.error(`driver ${entry.def.name}: its config.json section could not be read: ${err?.message ?? err}`);
     }
   }
   const advertised = (e) => e.advertise !== false;
+
+  // One discover run per entry at a time (a second caller shares it). Resolves to whether the
+  // entry's capabilities changed; never rejects. A failure or timeout keeps what was reported.
+  const discoverOne = (entry) => {
+    if (entry.discovering) return entry.discovering;
+    const run = async () => {
+      if (signal?.aborted) return false;
+      const ac = new AbortController();
+      const onStop = () => ac.abort();
+      signal?.addEventListener('abort', onStop, { once: true });
+      let timer = null;
+      try {
+        const found = await Promise.race([
+          Promise.resolve().then(() => entry.discover({ signal: ac.signal })),
+          new Promise((_, reject) => {
+            timer = clock.setTimeout(() => reject(new Error(`no answer within ${DISCOVER_TIMEOUT_MS} ms`)), DISCOVER_TIMEOUT_MS);
+            ac.signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true });
+          }),
+        ]);
+        const next = withDiscovered(entry.baseCapabilities, found);
+        const changed = JSON.stringify(next) !== JSON.stringify(entry.capabilities);
+        entry.capabilities = next;
+        return changed;
+      } catch (err) {
+        ac.abort();
+        baseLog.debug(`driver ${entry.def.name}: discovery failed: ${err?.message ?? err}`);
+        return false;
+      } finally {
+        if (timer !== null) clock.clearTimeout(timer);
+        signal?.removeEventListener('abort', onStop);
+      }
+    };
+    entry.discovering = run().finally(() => { entry.discovering = null; });
+    return entry.discovering;
+  };
 
   // Instances are created on first use, so a built-in that no configured device needs (or
   // that a package replaced) costs nothing.
@@ -475,6 +541,20 @@ export async function createDriverRegistry({ config = {}, home, log, clock, sign
         }
       }
       return { modbusFormats, sensorModels };
+    },
+    /**
+     * Run the `discover` step of the advertised built-ins that have one — only of those serving a
+     * protocol in `protocols` when it is given — each bounded by DISCOVER_TIMEOUT_MS. Resolves to
+     * true when capabilities() changed; never rejects. Nothing to discover: resolves at once, with
+     * no I/O.
+     * @param {{protocols?: Set<string>}} [opts]
+     * @returns {Promise<boolean>}
+     */
+    async refreshCapabilities({ protocols } = {}) {
+      const due = serving().filter((e) => e.discover && advertised(e)
+        && (!protocols || e.def.protocols.some((p) => byProtocol.get(p) === e && protocols.has(p))));
+      if (!due.length) return false;
+      return (await Promise.all(due.map(discoverOne))).some(Boolean);
     },
     async closeAll() {
       await Promise.allSettled(entries.filter((e) => e.instance).map((e) => e.instance.closeAll()));

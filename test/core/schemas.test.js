@@ -15,7 +15,7 @@ test('every schema compiles', () => {
 
 test('every vendored example validates against its schema', () => {
   const examples = readdirSync(`${dir}examples`).filter((f) => f.endsWith('.json'));
-  assert.equal(examples.length, 108);
+  assert.equal(examples.length, 109);
   for (const f of examples) {
     const schema = f.split('.')[0];
     const r = v.validate(schema, JSON.parse(readFileSync(`${dir}examples/${f}`, 'utf8')));

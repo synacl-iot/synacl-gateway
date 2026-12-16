@@ -344,6 +344,6 @@ function runAll(cmds, { exec, out, dryRun, keepGoing = false, quiet = false }) {
 
 function notSystemdHint(platform) {
   if (platform === 'darwin') return 'On macOS, keep it running with Docker, or with launchd / a terminal multiplexer running "synacl-gateway run". "synacl-gateway service print" still shows the Linux unit.';
-  if (platform === 'win32') return 'On Windows, run it with Docker, or as a scheduled task / NSSM service that starts "synacl-gateway run".';
+  if (platform === 'win32') return 'On Windows there is no service to install: start "sgw run" at sign-in or at start-up with a Task Scheduler task (https://github.com/synacl-iot/synacl-gateway/blob/main/docs/install.md#run-it-at-sign-in-or-start-up), or use the Docker image.';
   return 'Keep "synacl-gateway run" running with your init system, or use the Docker image.';
 }

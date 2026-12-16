@@ -1,7 +1,8 @@
 # Tag vX.Y.Z (or vX.Y.Z-rc.N) → tests → npm (trusted publishing, provenance) + ghcr image
-# (amd64 + arm64, provenance + SBOM) + self-contained builds for install.sh (provenance), then
-# their install smoke test in a job without those permissions → GitHub release with the
-# CHANGELOG section, the builds, SHA256SUMS and install.sh.
+# (amd64 + arm64, provenance + SBOM) + self-contained builds for install.sh and install.ps1
+# (provenance), then their install smoke tests (Linux, Windows) in jobs without those
+# permissions → GitHub release with the CHANGELOG section, the builds, SHA256SUMS, install.sh
+# and install.ps1.
 # A version with a "-" is a pre-release: npm dist-tag `next`, no `latest` image tag.
 name: release
 
@@ -124,10 +125,10 @@ jobs:
           provenance: true
           sbom: true
 
-  # Self-contained builds for install.sh (no Node.js on the machine): the pinned official
-  # Node.js + this package, every target, with build provenance. Nothing else runs here: this
-  # job holds id-token/attestations, so the smoke test (a container image and its apt) has its
-  # own job below.
+  # Self-contained builds for install.sh and install.ps1 (no Node.js on the machine): the pinned
+  # official Node.js + this package, every target (the tarballs and the Windows zip), with build
+  # provenance. Nothing else runs here: this job holds id-token/attestations, so the smoke tests
+  # (a container image and its apt; a Windows runner) have their own jobs below.
   binaries:
     needs: verify
     runs-on: ubuntu-latest
@@ -149,6 +150,15 @@ jobs:
         run: |
           shellcheck -s sh dist/install.sh
           (cd dist && sha256sum -c SHA256SUMS)
+          grep -q ' install\.ps1$' dist/SHA256SUMS
+          grep -q ' sgw-.*-win-x64\.zip$' dist/SHA256SUMS
+      - name: install.ps1 parses
+        shell: pwsh
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path dist/install.ps1).Path, [ref]$null, [ref]$errors)
+          foreach ($e in @($errors)) { Write-Host "::error file=dist/install.ps1,line=$($e.Extent.StartLineNumber)::$($e.Message)" }
+          if (@($errors).Count) { exit 1 }
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/SHA256SUMS
@@ -157,8 +167,10 @@ jobs:
           name: binaries
           path: |
             dist/sgw-*.tar.gz
+            dist/sgw-*.zip
             dist/SHA256SUMS
             dist/install.sh
+            dist/install.ps1
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -197,8 +209,31 @@ jobs:
               sh /dist-smoke.sh "$1"
             ' sh "$VERSION"
 
+  # The win-x64 zip installed by install.ps1 on windows-latest in Windows PowerShell 5.1
+  # (scripts/dist-smoke.ps1, as in test.yml), from the uploaded artifact. Same permissions as
+  # binaries-smoke: nothing to misuse.
+  binaries-smoke-windows:
+    needs: [verify, binaries]
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries
+          path: dist
+      - name: Install with install.ps1 and run it
+        shell: powershell
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          & .\scripts\dist-smoke.ps1 -Version $env:VERSION -Dist dist
+
   github-release:
-    needs: [verify, npm, docker, binaries, binaries-smoke]
+    needs: [verify, npm, docker, binaries, binaries-smoke, binaries-smoke-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -228,7 +263,7 @@ jobs:
             echo
             echo "npm: \`npm i -g synacl-gateway@$VERSION\` · Docker: \`ghcr.io/synacl-iot/synacl-gateway:$VERSION\`"
             echo
-            echo "Without Node.js (Linux glibc x64/arm64/armv7l, macOS): \`curl -fsSL https://github.com/synacl-iot/synacl-gateway/releases/download/v$VERSION/install.sh | sh\` · check a download: \`sha256sum -c SHA256SUMS --ignore-missing\`, \`gh attestation verify <file> -R synacl-iot/synacl-gateway\`"
+            echo "Without Node.js (Linux glibc x64/arm64/armv7l, macOS): \`curl -fsSL https://github.com/synacl-iot/synacl-gateway/releases/download/v$VERSION/install.sh | sh\` · Windows x64, in PowerShell: \`irm https://github.com/synacl-iot/synacl-gateway/releases/download/v$VERSION/install.ps1 | iex\` · check a download: \`sha256sum -c SHA256SUMS --ignore-missing\`, \`gh attestation verify <file> -R synacl-iot/synacl-gateway\`"
           } >> notes.md
           cat notes.md
       - name: Create the GitHub release
@@ -241,4 +276,4 @@ jobs:
           flags=""
           if [ "$PRERELEASE" = "true" ]; then flags="--prerelease"; fi
           gh release create "$TAG" --repo "$REPO" --title "$TAG" --notes-file notes.md --verify-tag $flags \
-            dist/sgw-*.tar.gz dist/SHA256SUMS dist/install.sh
+            dist/sgw-*.tar.gz dist/sgw-*.zip dist/SHA256SUMS dist/install.sh dist/install.ps1

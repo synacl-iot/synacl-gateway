@@ -1,6 +1,6 @@
 # Built-in drivers
 
-synacl-gateway ships with five drivers (`exec` and `docker` are new in 0.2). Each serves one platform protocol; the protocol is what you pick when you add a device in the Synacl app. This page lists, for each driver, the device settings (`conn`) and tag settings it reads, what it publishes, what "reachable" means for it, and every `reason` it can report.
+synacl-gateway ships with six drivers (`exec` and `docker` came in 0.2, `modbus-rtu` after it). Each serves one platform protocol; the protocol is what you pick when you add a device in the Synacl app. This page lists, for each driver, the device settings (`conn`) and tag settings it reads, what it publishes, what "reachable" means for it, and every `reason` it can report.
 
 Two things are true for every driver:
 
@@ -14,10 +14,11 @@ The words in **bold** below are the labels in the app's *Add device* form; the c
 | Host metrics | `host` | `host` | no |
 | Local MQTT bridge | `mqtt-bridge` | `mqtt-bridge` | not in 0.1 |
 | Modbus TCP | `modbus-tcp` | `modbus-tcp` | FC05 / FC06 |
+| RS-485 (Modbus RTU) | `modbus-rtu` | `rs485` | FC05 / FC06 |
 | `exec` (0.2) | `exec` | `exec` | no |
 | `docker` (0.2) | `docker` | `docker` | no |
 
-`exec` and `docker` are **off until you switch them on in this gateway's `config.json`** (`exec`: define a command; `docker`: say where the engine is). Only then does the gateway list them in its capability report, and the app offers them only for a gateway that lists them, and only once the platform has enabled them for your account.
+`exec`, `docker` and `rs485` are **off until you switch them on in this gateway's `config.json`** (`exec`: define a command; `docker`: say where the engine is; `rs485`: name a serial port). Only then does the gateway list them in its capability report, and the app offers them only for a gateway that lists them, and only once the platform has enabled them for your account.
 
 A device whose protocol no driver serves gets a retained status of `reachable: false` with the reason `unsupported protocol: <name>` and never publishes data. `synacl-gateway doctor` lists the protocols this gateway reported and the ones enabled for your account.
 
@@ -181,6 +182,159 @@ Not supported in 0.1: multi-register writes (FC15, FC16, an array value) — ack
 
 A checkout of this repository includes a small Modbus TCP device: `node scripts/modbus-sim.js` listens on `127.0.0.1:1502`, answers every unit id, prints a ready-to-use tag list at start-up, moves the values a little every second, and prints writes as they arrive. Add a Modbus TCP device at that address in the app (the gateway and the simulator must run on the same machine, or use the machine's LAN address with `--host`). The script is not part of the npm package.
 
+## RS-485 / Modbus RTU (`modbus-rtu`)
+
+Reads serial Modbus RTU devices — energy meters, drives, PLCs, sensors — through a USB-RS485 adapter plugged into this machine. It serves the platform protocol **`rs485`**: the same device form, tags and catalog entries as on a Synacl ESP32 gateway, so a device can be moved between the two.
+
+### Setting up a serial port (`config.json`)
+
+The driver is **off until `config.json` names a serial port**. `init` writes `"serial": { "ports": {} }`, which means off: `rs485` is not in the capability report and the app does not offer it for this gateway.
+
+```sh
+sgw serial list                    # the adapters on this machine, and the path to use for each
+sgw serial add /dev/ttyUSB0        # saved as the port named "main"
+sudo systemctl restart synacl-gateway
+```
+
+`serial add` writes this into `config.json`, leaving everything else in the file as it was:
+
+```json
+"serial": { "ports": { "main": { "path": "/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A50285BI-if00-port0" } } }
+```
+
+`timeoutMs` is not written by `serial add`; add it by hand next to `path` when a device needs longer than a second to answer.
+
+| Key | Meaning |
+|---|---|
+| port name (`main`) | 1–32 characters of `a-z`, `0-9`, `_` and `-`. This is what the app knows a port by. |
+| `path` | The device path: `/dev/serial/by-id/…` or `/dev/ttyUSB0` on Linux, `/dev/cu.usbserial-…` on macOS, `COM3` on Windows. |
+| `timeoutMs` | Optional, added by hand: `{ "path": "…", "timeoutMs": 2000 }`. How long a device may stay silent after a request before it counts as no reply: 100–10 000, default 1000. Set it above the slowest device on the line (see [Slow devices](#slow-devices-and-late-replies)). |
+
+**The path lives only in this file.** A device set up in the app can pick one of these ports by its *name* and never by path, and with one port set up it does not have to pick at all. The gateway reports the names in its capability report (`sensorModels.rs485`), which is how the app can offer a choice when there are two.
+
+On Linux, use the `/dev/serial/by-id/…` path. `/dev/ttyUSB0` is handed out in the order adapters are found, so it can become `ttyUSB1` after a restart or a replug; the `by-id` path belongs to the adapter. `serial list` prints it and `serial add /dev/ttyUSB0` saves it for you. Two adapters with identical chips and no serial number (many CH340 ones) share a `by-id` name: use `/dev/serial/by-path/…`, which names the USB socket instead.
+
+A changed `serial` section takes effect on `sudo systemctl reload synacl-gateway` (or `kill -HUP <pid>`): the gateway restarts in-process and logs `modbus-rtu: serial port set up: main`. The gateway's log names a port by its name and never by its path: log lines can be read from the platform (the debug report and the live log), the path cannot. `sgw serial list` and `sgw doctor` print paths, on this machine only.
+
+### Permission to open the port (Linux)
+
+A serial port belongs to a group, usually `dialout` (`uucp` on Arch). The gateway's user must be in it:
+
+```sh
+sudo usermod -aG dialout "$USER"       # then log out and in again
+sudo systemctl restart synacl-gateway  # the service picks the group up when it starts
+```
+
+Until then RS-485 devices read `serial/permission_denied`. `sgw serial list` shows `ACCESS NO` for such a port and `sgw doctor` names the group to join. The systemd unit from `service install` needs no change. **One program per port**: a serial monitor, ModemManager or a second gateway holding the port gives `serial/busy`.
+
+### Trying a device before adding it
+
+```sh
+sgw serial probe --id 1 --baud 9600 --parity N --data-bits 8 --stop-bits 1 --fc 3 --addr 0 --count 2
+```
+
+sends one read and prints the request, the reply, each register as hex, `u16` and `s16`, and each pair of registers as `u32`, `s32` and `f32` in both word orders. `--fc` is 1 (coils), 2 (discrete inputs), 3 (holding registers) or 4 (input registers); `--addr` is the 0-based protocol address; `--parity` is `N`, `E` or `O`. `--port <name|path>` may be left out when exactly one port is set up or exactly one adapter is plugged in. It exits `0` when the device replied, `1` on no reply, an exception or a port that could not be opened, `2` on bad arguments. The Modbus RTU tester at synacl.com copies out exactly this line. Stop the gateway first when it is using the same port.
+
+### Device settings
+
+| App label | Key | Meaning |
+|---|---|---|
+| **Modbus Device ID** | `modbusId` | The unit (slave) id, 1–247, default 1: a whole number, or one written in plain digits (`"7"`). `0` is the broadcast address and is refused. |
+| **Baud Rate** | `baudRate` | Default 9600. |
+| **Data Bits** | `dataBits` | Default 8 (Modbus RTU needs 8). |
+| **Stop Bits** | `stopBits` | 1 (default) or 2. `1.5` is refused with `serial/bad_settings`: no USB adapter does it with 8 data bits. |
+| **Parity** | `parity` | `0` none (default), `1` even, `2` odd. |
+| **Serial port** | `serialPort` | Optional: the name of a port from this gateway's `config.json`. Left out, the device uses the gateway's only port. |
+| **Publish Interval (ms)** | `tickDuration` | How often a reading is published. Default 10 000 ms, same clamping as the other drivers. |
+
+Every device on one RS-485 line has its own unit id and normally the same baud rate, data bits, stop bits and parity. The settings arrive exactly as the app saved them, so numbers may be strings (`"19200"`) and keys that belong to other protocols may be present; those are ignored, and a TCP `port` in particular is never read.
+
+Tag settings are the Modbus TCP ones — [address, register type, format and word order](#tag-settings-2) — and decode the same way.
+
+### How the line is shared
+
+An RS-485 line carries one request at a time, and Modbus RTU has no way to tell which request a reply answers. So each port has **one queue with one request in flight**, whatever the number of devices on it:
+
+- Devices are read one tag at a time and take turns tag by tag. There is no batching: each tag is one request.
+- Whatever is still in the receive buffer is thrown away before every request. A reply counts only when its unit id, function, length and CRC all match the request; the 3.5-character silence between frames is kept.
+- No reply within `timeoutMs` is retried once, with the same request. A damaged reply is retried once too.
+- A unit that left a request unanswered is **asked nothing else for 5 × `timeoutMs`** (10 s at most), or until its late reply has arrived and been thrown away. Its device reads `modbus/timeout` meanwhile, at no cost to the line; the other units are read as usual. See [Slow devices](#slow-devices-and-late-replies) for why.
+- A device that said nothing at all gets one attempt, not two, when it is asked again. A dead unit therefore costs the line two timeouts when it goes silent and one per 5 × `timeoutMs` after that.
+- After one tag got no intact reply, the remaining tags of that round get one attempt each; after a second, the rest of the round is skipped (`skipped: the device did not answer earlier tags`).
+- A timeout or a damaged reply does **not** close the port. It is reopened only when it fails or disappears — the open is then retried on every read, so a replugged adapter is picked up by itself — or when the next device asks for other bus settings. Devices on one port that disagree about the settings make the port reopen between them and are warned about once.
+
+A unit's settings (`conn`) and a tag's register type come from the platform as they were typed. Anything that is not a valid value is refused with a reason and nothing is sent: a unit id that is not a whole number, a baud rate with a decimal point, a parity or register type that is not one of the listed ones. Values repeated in a reason or a log line are cut short.
+
+Each read has `min(0.8 × interval, 10 s)` in all, queueing included. With many devices on one line at 9600 baud, a request and its reply typically take a few tens of milliseconds through a USB adapter, so 100 tags take seconds. Give a long line a longer publish interval rather than a shorter timeout.
+
+### Reachability and reasons
+
+The device is **reachable when at least one tag answered** in the last read. (A round in which nothing could be asked, because the unit still owes a late reply, reports the unit as it was last heard on that line, by any device on that unit id: reachable if it sent an intact reply within about one quarantine, unreachable otherwise. That round's tags read `modbus/timeout`.) Otherwise the reason is the first of:
+
+| Reason | Meaning | Fix |
+|---|---|---|
+| `serial/no_port` | No serial port is set up in `config.json`, the device names one that is not there, or the gateway has several and the device does not say which. | `sgw serial add <path>`, then restart; or pick the port on the device in the app. The gateway's log names the ports that are set up. |
+| `serial/port_missing` | The path is not there: the adapter is unplugged, or `/dev/ttyUSB0` became another number. | Plug it in; use the `/dev/serial/by-id/…` path. Reading resumes by itself. |
+| `serial/permission_denied` | This user may not open the port. | [Join the port's group](#permission-to-open-the-port-linux) and restart the service. |
+| `serial/busy` | Another program has the port open. On Windows this is what `Access denied` on a COM port means. | Close the other program; `sudo systemctl disable --now ModemManager` if it grabs USB serial devices. |
+| `serial/bad_settings` | Baud rate, data bits, stop bits or parity that are not valid (stop bits `1.5` included) or that the adapter refused. | Fix the device's settings in the app. |
+| `serial/unavailable` | The serial library did not load on this machine. It is an optional dependency with a native part. | Install without `--omit=optional`, or use the installer from synacl.com; `sgw doctor` shows the cause. |
+| `serial/error` | The system refused to open or use the port for a reason that is none of the above, or the open did not finish within 5 s. | The gateway's log has the system's own words (`modbus-rtu: cannot open port "main": …`, with the port's name where the system said its path); `sgw doctor` tries the port too. The open is retried on every read. |
+| `modbus/timeout` | The port is fine and the unit said nothing in time — or it is being left alone after an unanswered request. The platform raises its own `modbus/timeout` event for this. | Wiring first (A and B swapped is the usual cause), then the unit id, then baud rate and parity. `sgw serial probe` tests one read. If the log says the unit `answered after the reply timeout`, raise `timeoutMs`. |
+| `modbus/crc` | Bytes arrived but no intact reply: a wrong CRC, or a reply cut short. | Usually the wrong baud rate or parity. On a long line: missing termination, or two devices with the same unit id answering at once. |
+| `modbus exception <n> (<name>) at <register>` | The device answered with an exception, e.g. `modbus exception 2 (illegal data address) at hr40`. Same wording as Modbus TCP. | Check the address, register type and format against the device's register map. |
+| `modbusId … is not a unit id (1..247)` | The unit id is 0, above 247 or not a whole number. | Fix it in the app. |
+| `no tag could be read` | Every tag failed for a reason that fits none of the above. | Look at the per-tag errors in the diagnostics snapshot. |
+
+The driver logs on change only: one line when a device starts failing (`modbus-rtu: port "main" unit 3 (device …): 2/5 tags failed (modbus/timeout)`), one when a port cannot be opened, and one when either works again.
+
+### Slow devices and late replies
+
+A Modbus RTU reply carries no id. A reply that arrives after its request was given up looks exactly like the answer to the next request for a register of the same kind, and would be published under the wrong tag. The driver therefore keeps track of what each unit still owes:
+
+- A unit that left a request unanswered is asked nothing else until that reply has arrived (it is thrown away, also when it arrives in the middle of another request) or the quarantine has passed. **The quarantine is 5 × `timeoutMs`, capped at 10 s**: 5 s at the default, but only 2 × the timeout at `timeoutMs` 5000 and 1 × at 10 000. A reply later than timeout plus quarantine is beyond what the driver can guard against: set `timeoutMs` above the slowest device.
+- The one request still allowed is the same one again, straight away (the retry): whichever of the two replies comes back is a right answer for that tag. One reply may then still be on its way, so the unit stays closed until it has been seen and thrown away, or a full quarantine has passed; the device's remaining tags read `modbus/timeout` at once for that round, which returns with the values it has, and the device stays reachable. A single lost frame therefore costs that device's other tags one quarantine.
+- Writes are held back only by an owed **write** reply. A late reply to a read has another function code than a write's acknowledgement and cannot be taken for it, so a command to a healthy unit goes out even when a poll was just lost.
+- The first late reply seen from a unit is logged once: `unit 3 on port "main" answered after the reply timeout (1000 ms) … raise "timeoutMs"`. A unit a little slower than the timeout delivers only the first tag of each round (on the retry); one slower than twice the timeout reads `modbus/timeout`. Either way, raise `timeoutMs`.
+
+**A register the unit ignores.** Most devices refuse an address they do not have with an exception, which is an answer and costs nothing. Some say nothing instead. Because every unanswered request closes the unit for 5 × `timeoutMs`, such a tag is treated specially once the unit has answered its other tags in the same round: it is asked last, with one attempt, in the next round; after a second miss it is asked again a minute later and then every five minutes, and reads `modbus/timeout` in between without being sent. The log says once `tag "…" gets no answer while the unit answers its other tags`. Each time it is asked, the device's other tags miss the rounds that fall into the following 5 × `timeoutMs`; the device stays reachable. Remove the tag, or correct its address.
+
+### Writes
+
+As on Modbus TCP: a coil write is FC05 and takes exactly `0`/`1` (or `false`/`true`); a holding register write is FC06 with one integer from −32768 to 65535; the acknowledgement carries the value written or an error. Multi-register writes (FC15, FC16) and writes to unit 0 (broadcast) are refused.
+
+A write is **sent once**. The acknowledgement tells the two kinds of failure apart:
+
+- `… was not sent`: nothing went onto the line, and the write can be repeated safely. This is said when the unit did not answer the read made first (below), when the unit still owes the reply to an earlier write, when the line was not free in time (`bus busy: port "main" was not free within 8.5 s`), or when 8 writes were already waiting on that port (`bus busy: 8 writes are already waiting`).
+- `… the write may or may not have been carried out`: it was sent and no intact acknowledgement came back (`no reply from unit 3 on port "main" after writing hr10 (modbus/timeout): …`). The gateway never repeats it by itself: read the register back, or send it again knowingly.
+
+The unit's acknowledgement of a write is the request itself, byte for byte — and so is what an RS-485 adapter that hears its own transmissions (many two-wire ones) delivers back. The driver learns from every read whether the adapter does this, since a read's reply never equals its request. Until it knows (after the port was opened or replugged, before any read), **a write is preceded by one read of the same register** (FC03 for a holding register, FC01 for a coil): no reply to it and the write is not sent; a reply or an exception settles the question. If the unit still owes read replies at that moment, this read waits for them inside the write's deadline. On an echoing adapter a write counts only when the frame comes back twice; an echo seen once counts as the adapter's nature until the port is lost, so one damaged echo cannot make a later write trust a single copy (the result is then `may or may not have been carried out`, never ok). One limit remains: an adapter that shows no echo on reads but does echo a write would have that write acknowledged even when the unit is dead; no hardware known to us behaves this way. A device whose registers change when they are read (a few clear a counter that way) sees that one extra read at most once per time the port is opened.
+
+A write goes ahead of the reads that are waiting, but writes and reads alternate while both wait, so a burst of commands cannot stop the polling. The platform gives a write up after 10 s, and a write must not be answered by the unit after that. So a write (and the read before it) waits for its reply `min(timeoutMs, 4 s)`, and it may be sent no later than 10 s minus that wait minus 0.5 s after the gateway received it — 8.5 s at the default `timeoutMs`, 5.5 s at 4000 and above. The deadline is checked just before the frame is sent: a command that waited too long is dropped and acknowledged as not sent, never carried out late.
+
+### In the gateway's container
+
+Give the container the device and the group that owns it on the host (the image runs as `node`, uid 1000, not root):
+
+```sh
+docker run -d --init --restart unless-stopped -v synacl:/data \
+  --device /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A50285BI-if00-port0:/dev/ttyRS485 \
+  --group-add "$(stat -c %g /dev/ttyUSB0)" \
+  --name synacl-gateway ghcr.io/synacl-iot/synacl-gateway
+docker exec synacl-gateway synacl-gateway serial add /dev/ttyRS485
+docker restart synacl-gateway
+```
+
+`--device` maps the adapter to a fixed name inside the container, where there is no `/dev/serial/by-id`. Docker resolves the path when the container is created, so after the adapter was unplugged the container has to be recreated (or restarted with the adapter back in) before the port works again. Without `--group-add` the reads fail with `serial/permission_denied`; without `--device`, `serial/port_missing`. With the identity in environment variables and no `config.json` yet, `serial add` creates one that holds only the `serial` section. In Compose: `devices: ["/dev/serial/by-id/…:/dev/ttyRS485"]` and `group_add: ["20"]` with the group's number from `stat -c %g`.
+
+### Windows and macOS
+
+On Windows the path is the COM port (`COM3`); `sgw serial list` shows it, and the adapter's driver has to be installed first (FTDI and CH340 adapters each have their own). On macOS use the `/dev/cu.usbserial-…` or `/dev/tty.usbserial-…` name `serial list` prints. Neither has a group to join.
+
+### Trying it without hardware
+
+With `socat` installed, two linked pseudo-terminals stand in for the line: `socat -d -d pty,raw,echo=0,link=/tmp/ttyA pty,raw,echo=0,link=/tmp/ttyB`, a Modbus RTU simulator on `/tmp/ttyB`, and `sgw serial probe --port /tmp/ttyA`.
+
 ## Command output (`exec`)
 
 Runs commands that you define in this gateway's `config.json` and publishes what they print: a backup's age, a queue length, a disk's free space, whether a check script succeeded. The app can only pick a command **by its name**; which program runs, with which arguments, is decided on this machine and nowhere else. It is not a remote shell — see [security](security.md#commands-exec).
@@ -278,9 +432,27 @@ The driver is **off until `config.json` says where the engine is**. `init` write
 
 or, for an engine or a socket proxy reached over TCP, `"docker": { "host": "http://127.0.0.1:2375" }`. Only plain HTTP is supported for `host`; TLS to the engine (port 2376) is not. With both set, `socketPath` is used and a warning logged. The address comes only from this file, never from the app. Then `sudo systemctl reload synacl-gateway` (or `kill -HUP <pid>`): a changed `docker` section restarts the gateway in-process, and the log says `docker: reading the Docker engine at /var/run/docker.sock`.
 
-Switched on, `docker` is listed in the capability report, and so offered in the app. Switched off, it is not listed; a Docker device configured earlier still gets an answer, `docker/no_socket` with the detail `Docker is not switched on in config.json`.
+Switched on, `docker` is listed in the capability report, and so offered in the app, together with the names of the containers (below). Switched off, it is not listed and no names are reported; a Docker device configured earlier still gets an answer, `docker/no_socket` with the detail `Docker is not switched on in config.json`.
 
 The gateway's user needs access to the socket — normally membership of the `docker` group (`sudo usermod -aG docker <user>`, then restart the gateway's service). **That access is equivalent to root on the machine**: read [security](security.md#docker-docker) first; a socket proxy that allows only reads is the safer set-up. For the gateway's own container image, see [Docker](docker.md#docker-devices-giving-the-container-the-socket).
+
+### The container names
+
+Switched on, the gateway reports the names of the containers on the engine — running and stopped, as `docker ps -a` shows them — in its capability report (`sensorModels.docker`), so the app can offer them when you add a Docker device; you can still type any name. Names only, without the leading `/`, sorted, at most 100, and only names a device could use (see `container` under Device settings); never ids, images, labels, environment or state. The list comes from the same request the engine summary uses, `GET /containers/json?all=1`, with a 2 s limit, and is taken:
+
+- at start-up and at every in-process restart (a reload that changes `config.json`, a restart from the app). The first capability report waits for it, at most 2 s after start-up; start-up and the devices do not. When the engine cannot be reached or does not answer in time, the report lists `docker` without names, and the log says `docker: could not list the containers (…); reporting docker without container names` once;
+- on every reload (`sudo systemctl reload synacl-gateway`, or `kill -HUP <pid>`);
+- once a minute while the gateway is online and has at least one Docker device. Without a Docker device the gateway asks the engine nothing between start-up and a reload.
+
+The report is sent again only when the names changed. When a later list fails, the last one stays reported. An engine with no containers gives an empty list.
+
+To keep the names on this machine, opt out and reload:
+
+```json
+"docker": { "socketPath": "/var/run/docker.sock", "reportContainers": false }
+```
+
+`docker` is still listed and Docker devices still read; the app offers no list, and you type the container's name, as before. `reportContainers` is `true` when left out; a value other than `true` or `false` is read as `false`, with a warning.
 
 ### Device settings
 
@@ -323,10 +495,10 @@ Exactly these requests, all `GET`; any other is refused before it is sent:
 |---|---|
 | `/containers/<container>/json` | every read of a container device |
 | `/containers/<container>/stats?stream=false&one-shot=true` | only with a CPU or memory tag, and only while the container runs |
-| `/containers/json?all=1` | every read of an engine-summary device |
+| `/containers/json?all=1` | every read of an engine-summary device; and for [the container names](#the-container-names) |
 | `/_ping` | diagnostics only |
 
-From the answers the driver reads only the state fields behind the metrics above — never the container's environment (`Config.Env`), labels or mounts, which are not logged or published either. An answer over 4 MiB, or no answer within 5 s, is `docker/api_error`.
+From the answers the driver reads only the state fields behind the metrics above, and the names in the container list — never the container's environment (`Config.Env`), labels or mounts, which are not logged or published either. An answer over 4 MiB, or no answer within 5 s, is `docker/api_error`.
 
 ### Reachability and reasons
 

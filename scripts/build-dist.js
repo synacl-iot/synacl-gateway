@@ -9,20 +9,26 @@
 //     install-method           marker read by `synacl-gateway upgrade`
 //     node-LICENSE             Node.js's LICENSE file, from the same tarball as bin/node
 //
-// then SHA256SUMS and install.sh (packaging/install.sh with this version and the hashes baked in).
+// and, for win-x64, a zip of the same shape, except that node.exe is in runtime\ (bin\ goes on
+// the user's PATH, and node should not) and the launchers are the cmd files bin\sgw.cmd and
+// bin\synacl-gateway.cmd (packaging/launcher.cmd, written with CRLF line endings). Then SHA256SUMS, install.sh (packaging/install.sh with this version and the tarball
+// hashes baked in) and install.ps1 (packaging/install.ps1, the same for the zips).
 //
 //   node scripts/build-dist.js                                   every target into dist/
 //   node scripts/build-dist.js --target linux-x64 [--target …]   only these
 //   --out <dir>     output directory (default dist/)
 //   --cache <dir>   where Node.js downloads are kept (default ~/.cache/synacl-gateway-dist)
 //
-// SHA256SUMS and install.sh cover every sgw-<version>-*.tar.gz in the output directory, so
-// targets can be built one at a time into the same directory.
+// SHA256SUMS, install.sh and install.ps1 cover every sgw-<version>-*.tar.gz / *.zip in the output
+// directory, so targets can be built one at a time into the same directory. install.ps1 is
+// written only when there is a zip to install.
 //
-// No dependencies: Node built-ins, npm, and the system tar (only to unpack Node's tarball).
-// The output is written by the small ustar writer below — sorted entries, owner 0:0, one fixed
-// mtime (SOURCE_DATE_EPOCH, else the last commit's time), normalised modes — so one commit gives
-// the same tar stream on any build machine. The gzip layer is the same for the same Node build.
+// No dependencies: Node built-ins, npm, the system tar (only to unpack Node's tarballs) and
+// unzip (only to unpack Node's Windows zip). The output is written by the small ustar and zip
+// writers below — sorted entries, one fixed mtime (SOURCE_DATE_EPOCH, else the last commit's
+// time), owner 0:0 and normalised modes in the tar — so one commit gives the same tar stream and
+// the same zip entries on any build machine. The compressed bytes are the same for the same Node
+// build (its zlib).
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -34,9 +40,9 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { createGzip } from 'node:zlib';
+import zlib, { createGzip, deflateRawSync } from 'node:zlib';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const RUNTIME = JSON.parse(readFileSync(join(ROOT, 'packaging/node-runtime.json'), 'utf8')).targets;
@@ -50,7 +56,10 @@ const SERIALPORT_PREBUILDS = {
   'linux-armv7l': ['linux-arm', /armv7\.glibc\.node$/],
   'darwin-arm64': ['darwin-x64+arm64', /\.node$/],
   'darwin-x64': ['darwin-x64+arm64', /\.node$/],
+  'win-x64': ['win32-x64', /\.node$/],
 };
+
+const isWindows = (target) => target.startsWith('win-');
 
 const USAGE = `Usage: node scripts/build-dist.js [--target <os-arch>]... [--out <dir>] [--cache <dir>]
 
@@ -86,8 +95,8 @@ function sourceDateEpoch() {
 // ---------------------------------------------------------------------------------------------
 // Node.js runtime
 
-/** The pinned Node tarball for a target, from the cache or nodejs.org, checked against its sha256. */
-async function nodeTarball(target, cacheDir) {
+/** The pinned Node archive for a target, from the cache or nodejs.org, checked against its sha256. */
+async function nodeArchive(target, cacheDir) {
   const { node, file, sha256 } = RUNTIME[target];
   mkdirSync(cacheDir, { recursive: true });
   const cached = join(cacheDir, file);
@@ -112,10 +121,20 @@ async function nodeTarball(target, cacheDir) {
   return cached;
 }
 
-/** Unpacks only bin/node and LICENSE from Node's tarball into a new empty directory. */
-function extractNode(tarball, target, into) {
-  const top = RUNTIME[target].file.replace(/\.tar\.gz$/, '');
-  run('tar', ['-xzf', tarball, '-C', into, `${top}/bin/node`, `${top}/LICENSE`]);
+/** Unpacks only the node binary and LICENSE from Node's tarball (or zip) into a new empty directory. */
+function extractNode(archive, target, into) {
+  const { file } = RUNTIME[target];
+  if (file.endsWith('.zip')) {
+    const top = file.slice(0, -'.zip'.length);
+    try {
+      run('unzip', ['-q', archive, `${top}/node.exe`, `${top}/LICENSE`, '-d', into]);
+    } catch (err) {
+      throw new Error(`could not unpack ${file} with unzip (${err.message}); the ${target} build needs the unzip tool`);
+    }
+    return { node: join(into, top, 'node.exe'), license: join(into, top, 'LICENSE') };
+  }
+  const top = file.replace(/\.tar\.gz$/, '');
+  run('tar', ['-xzf', archive, '-C', into, `${top}/bin/node`, `${top}/LICENSE`]);
   return { node: join(into, top, 'bin/node'), license: join(into, top, 'LICENSE') };
 }
 
@@ -169,7 +188,7 @@ function buildLib(work) {
   return lib;
 }
 
-function checkPrebuilds(lib, target) {
+export function checkPrebuilds(lib, target) {
   const [dir, re] = SERIALPORT_PREBUILDS[target];
   const p = join(lib, 'node_modules/@serialport/bindings-cpp/prebuilds', dir);
   const found = existsSync(p) ? readdirSync(p).filter((f) => re.test(f)) : [];
@@ -267,13 +286,111 @@ async function writeTarGz(file, entries, mtime) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// zip writer (the Windows build): local headers, deflated or stored data, central directory.
+// Plain zip without zip64 (the build is far below 4 GiB and 65535 entries), names in UTF-8,
+// MS-DOS attributes, one fixed time for every entry.
+
+let crcTable;
+function crc32(buf) {
+  if (typeof zlib.crc32 === 'function') return zlib.crc32(buf); // Node 20.15 / 22.2 and newer
+  crcTable ??= Int32Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c;
+  });
+  let c = -1;
+  for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ -1) >>> 0;
+}
+
+/** A Unix time as MS-DOS date and time fields (UTC; zip has no time zone; 1980 at the earliest). */
+function dosDateTime(epoch) {
+  const d = new Date(Math.max(epoch, 315532800) * 1000);
+  return {
+    time: (d.getUTCHours() << 11) | (d.getUTCMinutes() << 5) | (d.getUTCSeconds() >> 1),
+    date: ((d.getUTCFullYear() - 1980) << 9) | ((d.getUTCMonth() + 1) << 5) | d.getUTCDate(),
+  };
+}
+
+/** Writes `entries` (as walk() makes them; files from `src` or `data`) to a zip at `file`. */
+export function writeZip(file, entries, mtime) {
+  if (entries.length > 0xffff) throw new Error(`${file}: ${entries.length} entries is more than a zip without zip64 holds`);
+  const { time, date } = dosDateTime(mtime);
+  const part = `${file}.part`;
+  const fd = openSync(part, 'w');
+  let offset = 0;
+  const put = (buf) => {
+    for (let done = 0; done < buf.length;) done += writeSync(fd, buf, done, buf.length - done);
+    offset += buf.length;
+  };
+  const central = [];
+  try {
+    for (const e of entries) {
+      if (e.type === 'symlink') throw new Error(`${e.name}: a zip for Windows cannot carry a symlink`);
+      const name = Buffer.from(e.name, 'utf8');
+      const raw = e.type === 'file' ? (e.data ?? readFileSync(e.src)) : Buffer.alloc(0);
+      const deflated = raw.length ? deflateRawSync(raw, { level: 9 }) : raw;
+      const [method, body] = deflated.length < raw.length ? [8, deflated] : [0, raw];
+      const crc = raw.length ? crc32(raw) : 0;
+      if (raw.length >= 0xffffffff || offset >= 0xffffffff) throw new Error(`${file}: too large for a zip without zip64`);
+      // Fields shared by the local header (from offset 4) and the central directory entry (from 6).
+      const common = Buffer.alloc(26);
+      common.writeUInt16LE(20, 0); // version needed to extract: 2.0
+      common.writeUInt16LE(0x0800, 2); // flags: the name is UTF-8
+      common.writeUInt16LE(method, 4);
+      common.writeUInt16LE(time, 6);
+      common.writeUInt16LE(date, 8);
+      common.writeUInt32LE(crc, 10);
+      common.writeUInt32LE(body.length, 14);
+      common.writeUInt32LE(raw.length, 18);
+      common.writeUInt16LE(name.length, 22);
+      // extra field length (24) stays 0
+      const local = Buffer.alloc(4);
+      local.writeUInt32LE(0x04034b50, 0);
+      const cd = Buffer.alloc(46);
+      cd.writeUInt32LE(0x02014b50, 0);
+      cd.writeUInt16LE(20, 4); // made by: MS-DOS, zip 2.0, so the attributes below are DOS attributes
+      common.copy(cd, 6);
+      // comment length, disk number, internal attributes (32..37) stay 0
+      cd.writeUInt32LE(e.type === 'dir' ? 0x10 : 0, 38); // FILE_ATTRIBUTE_DIRECTORY
+      cd.writeUInt32LE(offset, 42);
+      central.push(cd, name);
+      put(local);
+      put(common);
+      put(name);
+      if (body.length) put(body);
+    }
+    const start = offset;
+    for (const b of central) put(b);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(entries.length, 8);
+    end.writeUInt16LE(entries.length, 10);
+    end.writeUInt32LE(offset - start, 12);
+    end.writeUInt32LE(start, 16);
+    put(end);
+  } catch (err) {
+    closeSync(fd);
+    rmSync(part, { force: true });
+    throw err;
+  }
+  closeSync(fd);
+  renameSync(part, file);
+}
+
+/** packaging/launcher.cmd with CRLF line endings: cmd.exe misreads labels in an LF-only batch file. */
+export function cmdLauncher() {
+  return Buffer.from(readFileSync(join(ROOT, 'packaging/launcher.cmd'), 'utf8').replace(/\r?\n/g, '\r\n'));
+}
+
+// ---------------------------------------------------------------------------------------------
 // one target
 
 async function buildTarget(target, { lib, libEntries, out, cache, work, mtime }) {
   const rt = RUNTIME[target];
-  const tarball = await nodeTarball(target, cache);
+  const archive = await nodeArchive(target, cache);
   const unpack = mkdtempSync(join(work, `node-${target}-`));
-  const node = extractNode(tarball, target, unpack);
+  const node = extractNode(archive, target, unpack);
 
   if (target.startsWith('linux-')) {
     const need = await glibcNeeded(node.node);
@@ -285,40 +402,70 @@ async function buildTarget(target, { lib, libEntries, out, cache, work, mtime })
   const prebuilds = checkPrebuilds(lib, target);
 
   const top = `sgw-${VERSION}-${target}`;
-  const launcher = readFileSync(join(ROOT, 'packaging/launcher.sh'));
-  const marker = Buffer.from(`tarball\ntarget=${target}\nnode=${rt.node}\n`);
+  const windows = isWindows(target);
+  // install-method: "tarball" for install.sh's builds, "zip" for install.ps1's (sgw upgrade reads it).
+  const marker = Buffer.from(`${windows ? 'zip' : 'tarball'}\ntarget=${target}\nnode=${rt.node}\n`);
+  let bin;
+  if (windows) {
+    const launcher = cmdLauncher();
+    bin = [
+      { name: `${top}/bin/sgw.cmd`, type: 'file', data: launcher },
+      { name: `${top}/bin/synacl-gateway.cmd`, type: 'file', data: launcher },
+      { name: `${top}/runtime/`, type: 'dir' },
+      { name: `${top}/runtime/node.exe`, type: 'file', src: node.node },
+    ];
+  } else {
+    const launcher = readFileSync(join(ROOT, 'packaging/launcher.sh'));
+    bin = [
+      { name: `${top}/bin/node`, type: 'file', src: node.node, exec: true },
+      { name: `${top}/bin/sgw`, type: 'file', data: launcher, exec: true },
+      { name: `${top}/bin/synacl-gateway`, type: 'file', data: launcher, exec: true },
+    ];
+  }
   const entries = [
     { name: `${top}/`, type: 'dir' },
     { name: `${top}/bin/`, type: 'dir' },
-    { name: `${top}/bin/node`, type: 'file', src: node.node, exec: true },
-    { name: `${top}/bin/sgw`, type: 'file', data: launcher, exec: true },
-    { name: `${top}/bin/synacl-gateway`, type: 'file', data: launcher, exec: true },
+    ...bin,
     { name: `${top}/install-method`, type: 'file', data: marker },
     { name: `${top}/lib/`, type: 'dir' },
     { name: `${top}/node-LICENSE`, type: 'file', src: node.license },
     ...libEntries.map((e) => ({ ...e, name: `${top}/lib/${e.name}` })),
   ].sort((a, b) => byCodeUnit(a.name, b.name));
 
-  const file = join(out, `${top}.tar.gz`);
-  await writeTarGz(file, entries, mtime);
+  const file = join(out, `${top}.${windows ? 'zip' : 'tar.gz'}`);
+  if (windows) writeZip(file, entries, mtime);
+  else await writeTarGz(file, entries, mtime);
   rmSync(unpack, { recursive: true, force: true });
   return { file, node: rt.node, prebuilds };
 }
 
 // ---------------------------------------------------------------------------------------------
-// install.sh + SHA256SUMS
+// install.sh + install.ps1 + SHA256SUMS
 
-function renderInstaller(hashes) {
-  const template = readFileSync(join(ROOT, 'packaging/install.sh'), 'utf8');
-  const arms = Object.keys(hashes).sort(byCodeUnit).map((t) => {
-    const rt = RUNTIME[t];
-    return `    ${t}) asset_sha256=${hashes[t]}; asset_glibc=${rt.glibc ?? ''}; asset_macos=${rt.macos ?? ''} ;;`;
-  });
+/** A packaging/ installer template with this version and one line per target filled in. */
+function renderTemplate(rel, lines) {
+  const template = readFileSync(join(ROOT, rel), 'utf8');
   const count = (s) => template.split(s).length - 1;
   if (count('@SGW_VERSION@') !== 1 || count('    # @SGW_ASSETS@\n') !== 1) {
-    throw new Error('packaging/install.sh must contain @SGW_VERSION@ and a "    # @SGW_ASSETS@" line exactly once');
+    throw new Error(`${rel} must contain @SGW_VERSION@ and a "    # @SGW_ASSETS@" line exactly once`);
   }
-  return template.replace('@SGW_VERSION@', VERSION).replace('    # @SGW_ASSETS@\n', `${arms.join('\n')}\n`);
+  return template.replace('@SGW_VERSION@', () => VERSION).replace('    # @SGW_ASSETS@\n', () => lines.map((l) => `${l}\n`).join(''));
+}
+
+/** install.sh with the sha256 of each tarball (target → hash). */
+export function renderInstallSh(hashes) {
+  return renderTemplate('packaging/install.sh', Object.keys(hashes).sort(byCodeUnit).map((t) => {
+    const rt = RUNTIME[t];
+    return `    ${t}) asset_sha256=${hashes[t]}; asset_glibc=${rt.glibc ?? ''}; asset_macos=${rt.macos ?? ''} ;;`;
+  }));
+}
+
+/** install.ps1 with the sha256 of each zip (target → hash). */
+export function renderInstallPs1(hashes) {
+  for (const [t, h] of Object.entries(hashes)) {
+    if (!/^[a-z0-9-]+$/.test(t) || !/^[0-9a-f]{64}$/.test(h)) throw new Error(`not a target and sha256: ${t} ${h}`);
+  }
+  return renderTemplate('packaging/install.ps1', Object.keys(hashes).sort(byCodeUnit).map((t) => `    '${t}' = '${hashes[t]}'`));
 }
 
 async function main() {
@@ -353,18 +500,27 @@ async function main() {
     rmSync(work, { recursive: true, force: true });
   }
 
-  // Everything for this version in the output directory, also targets built by an earlier run.
+  // Everything for this version in the output directory, also targets built by an earlier run:
+  // tarballs for install.sh, zips (Windows) for install.ps1.
   const prefix = `sgw-${VERSION}-`;
-  const hashes = {};
+  const tarballs = {};
+  const zips = {};
   const sums = [];
-  for (const f of readdirSync(out).filter((n) => n.startsWith(prefix) && n.endsWith('.tar.gz')).sort(byCodeUnit)) {
-    const t = f.slice(prefix.length, -'.tar.gz'.length);
-    if (!TARGETS.includes(t)) continue;
-    hashes[t] = await sha256File(join(out, f));
-    sums.push([hashes[t], f]);
+  for (const f of readdirSync(out).filter((n) => n.startsWith(prefix)).sort(byCodeUnit)) {
+    const m = /^(.+)\.(tar\.gz|zip)$/.exec(f.slice(prefix.length));
+    if (!m || !TARGETS.includes(m[1]) || isWindows(m[1]) !== (m[2] === 'zip')) continue;
+    const h = await sha256File(join(out, f));
+    (m[2] === 'zip' ? zips : tarballs)[m[1]] = h;
+    sums.push([h, f]);
   }
-  writeFileSync(join(out, 'install.sh'), renderInstaller(hashes), { mode: 0o644 });
+  writeFileSync(join(out, 'install.sh'), renderInstallSh(tarballs), { mode: 0o644 });
   sums.push([await sha256File(join(out, 'install.sh')), 'install.sh']);
+  if (Object.keys(zips).length) {
+    writeFileSync(join(out, 'install.ps1'), renderInstallPs1(zips), { mode: 0o644 });
+    sums.push([await sha256File(join(out, 'install.ps1')), 'install.ps1']);
+  } else {
+    rmSync(join(out, 'install.ps1'), { force: true }); // an earlier version's, which SHA256SUMS would not list
+  }
   sums.sort((a, b) => byCodeUnit(a[1], b[1]));
   writeFileSync(join(out, 'SHA256SUMS'), sums.map(([h, f]) => `${h}  ${f}\n`).join(''));
 
@@ -375,4 +531,6 @@ async function main() {
   process.stdout.write(`${join(out, 'SHA256SUMS')}\n`);
 }
 
-main().catch((err) => fail(err?.message ?? String(err)));
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().catch((err) => fail(err?.message ?? String(err)));
+}

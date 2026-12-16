@@ -101,7 +101,7 @@
  * @property {string[]} [driverOverrides]  Protocols a package from `drivers` may take over from a built-in
  *   driver (e.g. ["modbus-tcp"]). Without it a package never serves a built-in's protocol.
  * @property {Object<string, Object>} [driverOptions]  Per third-party driver options, keyed by driver
- *   name (`ctx.options` for that driver). Built-ins read `host` / `bridge` / `exec` / `docker` below instead.
+ *   name (`ctx.options` for that driver). Built-ins read `host` / `bridge` / `exec` / `docker` / `serial` below instead.
  * @property {number|null} configCap  Opt-in chunked config pull (bytes per MQTT message). null = off.
  * @property {number} minIntervalMs  Floor for every device interval (default 1000, never below 250).
  * @property {{maxBytes: number, maxAgeHours: number, batchIntervalMs: number}} backfill
@@ -110,9 +110,16 @@
  * @property {{commands: Object<string, {argv: string[], timeoutMs?: number, parse?: 'number'|'json'|'exit'|'text',
  *   minIntervalMs?: number}>}} exec  The commands the `exec` driver may run (local only: the platform can
  *   only name them). Refused, like `drivers`, when someone else could change this file (src/core/config-trust.js).
- * @property {{socketPath?: string, host?: string}} docker  Where the `docker` driver reaches the Docker
- *   Engine API (local only). Neither set (init writes `{}`): the driver is off — not in the capability
- *   report, Docker devices read `docker/no_socket`. There is no implicit default socket.
+ * @property {{socketPath?: string, host?: string, reportContainers?: boolean}} docker  Where the `docker`
+ *   driver reaches the Docker Engine API (local only). Neither set (init writes `{}`): the driver is off —
+ *   not in the capability report, Docker devices read `docker/no_socket`. There is no implicit default
+ *   socket. Switched on, the container names go in the capability report (`sensorModels.docker`) unless
+ *   `reportContainers` is false.
+ * @property {{ports: Object<string, {path: string, timeoutMs?: number}>}} serial  The serial ports the
+ *   `modbus-rtu` driver may open (local only: a device can pick one by NAME with `conn.serialPort`, never
+ *   by path). Names match `^[a-z0-9_-]{1,32}$`; `timeoutMs` is the reply timeout, 100-10000, default 1000.
+ *   None set (init writes `{ports: {}}`): `rs485` is not in the capability report and RS-485 devices read
+ *   `serial/no_port`.
  * @property {{level: LogLevel, format: 'auto'|'text'|'json'}} log
  * @property {string} createdAt  ISO timestamp.
  */
@@ -201,6 +208,9 @@
  *   capability report's `protocols` list.
  * @property {(protocol: string) => DriverInstance|null} forProtocol  null = unsupported protocol.
  * @property {() => {modbusFormats?: boolean, sensorModels: Object}} capabilities  Merged driver capabilities.
+ * @property {(opts?: {protocols?: Set<string>}) => Promise<boolean>} [refreshCapabilities]  Runs the
+ *   built-ins' asynchronous discovery (docker: container names), each bounded by 2 s; resolves to
+ *   whether capabilities() changed and never rejects. With `protocols`, only drivers serving one of them.
  * @property {() => Promise<void>} closeAll
  *
  * createDriverRegistry({config: FileConfig, home: string, log: Logger, clock: Clock, signal: AbortSignal,

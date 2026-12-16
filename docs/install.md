@@ -1,6 +1,6 @@
 # Install without Node.js
 
-On Linux (glibc) and macOS, one line installs synacl-gateway with its own Node.js runtime. The machine needs no Node.js, npm or compiler:
+On Linux (glibc) and macOS, one line installs synacl-gateway with its own Node.js runtime. The machine needs no Node.js, npm or compiler (Windows: see [Windows](#windows)):
 
 ```sh
 curl -fsSL https://synacl.com/install | sh
@@ -85,7 +85,7 @@ The installer refuses to remove a program that a systemd unit still points at, a
 Every release lists `SHA256SUMS` and carries a build provenance attestation for each file, signed in the release workflow. To check before you run anything:
 
 ```sh
-v=0.2.0 t=linux-arm64      # the version and your target: linux-x64, linux-arm64, linux-armv7l, darwin-arm64, darwin-x64
+v=0.2.0 t=linux-arm64      # the version and your target: linux-x64, linux-arm64, linux-armv7l, darwin-arm64, darwin-x64 (Windows: below)
 base=https://github.com/synacl-iot/synacl-gateway/releases/download/v$v
 curl -fsSLO "$base/sgw-$v-$t.tar.gz" -O "$base/SHA256SUMS" -O "$base/install.sh"
 
@@ -97,13 +97,86 @@ less install.sh                                                # read it
 sh install.sh                                                  # it downloads the same tarball and checks the same hash
 ```
 
-`gh attestation verify` proves the file was built by this repository's release workflow from the tagged commit. The `install.sh` at `https://synacl.com/install` is a copy of the latest release's `install.sh`.
+`gh attestation verify` proves the file was built by this repository's release workflow from the tagged commit. The `install.sh` at `https://synacl.com/install` is a copy of the latest release's `install.sh`. On Windows the same works for `sgw-<v>-win-x64.zip` and `install.ps1`; without `sha256sum`, compare `(Get-FileHash sgw-<v>-win-x64.zip).Hash` with its line in `SHA256SUMS` (the case differs, the digits must not).
+
+## Windows
+
+On 64-bit x86 (x64) Windows 10 or newer, one line in PowerShell installs synacl-gateway with its own Node.js runtime. It needs no Node.js and no administrator rights:
+
+```powershell
+irm https://synacl.com/install.ps1 | iex
+```
+
+Then, in the same window or a new one:
+
+```powershell
+sgw login
+sgw run
+```
+
+What it does:
+
+1. Checks the processor. Only x64 has a build; Windows on ARM and 32-bit Windows are refused with the npm alternative (see [Not supported](#not-supported)).
+2. Downloads `sgw-<version>-win-x64.zip` from the matching GitHub release and checks its SHA-256 against the value written into the installer when the release was built. A mismatch stops it before anything is unpacked.
+3. Unpacks it next to the install folder, runs the new copy once (`sgw --version`), and only then swaps it in by renaming the folder. A failed download, check, unpack or swap leaves the installed version as it was. It refuses to start while a gateway from this install is running: stop it first.
+4. Adds the `bin` folder to your **user** `PATH` (never the machine `PATH`) and to the PowerShell window it runs in, and warns when another `sgw` (an npm install) comes first on `PATH`.
+
+It never asks a question. The script runs only once it has been downloaded completely: everything is inside one function that the last line calls.
+
+| | |
+|---|---|
+| Program | `%LOCALAPPDATA%\synacl-gateway\` |
+| Commands | `sgw.cmd` and `synacl-gateway.cmd` in `%LOCALAPPDATA%\synacl-gateway\bin\`, which is on your user `PATH` |
+| Settings, state and buffer | `%USERPROFILE%\.synacl-gateway` (or `%SYNACL_GATEWAY_HOME%`), as with any other install |
+
+The program folder holds `bin\` with the two `.cmd` launchers, `runtime\node.exe` (the official Node.js 24 binary, unmodified), `lib\` (the npm package as published, with its production dependencies), `install-method` and `node-LICENSE`. Only `bin\` is on your `PATH`, so nothing called `node` is added to it, and a Node.js you already have is left alone.
+
+Parameters need the scriptblock form, since `| iex` cannot pass any:
+
+```powershell
+& ([scriptblock]::Create((irm https://synacl.com/install.ps1))) -Uninstall          # keeps %USERPROFILE%\.synacl-gateway
+& ([scriptblock]::Create((irm https://synacl.com/install.ps1))) -Uninstall -Purge   # removes it too
+```
+
+A downloaded copy takes the same parameters: `powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall`.
+
+**Upgrade:** stop the gateway, run the install line again, start it again. `sgw upgrade` prints the line.
+
+**Uninstall:** stop the gateway and remove its scheduled task first, if you made one (the uninstaller reminds you). It removes the program folder and the `PATH` entry; `-Purge` also removes `%USERPROFILE%\.synacl-gateway` (settings, state, buffered readings). A folder named by `SYNACL_GATEWAY_HOME` is never removed.
+
+### Run it at sign-in or start-up
+
+There is no Windows service (`sgw service` is for Linux with systemd). Task Scheduler keeps `sgw run` going instead. To start it when you sign in, as you, without administrator rights (it runs in a console window while you are signed in):
+
+```powershell
+$action   = New-ScheduledTaskAction -Execute "$env:LOCALAPPDATA\synacl-gateway\bin\sgw.cmd" -Argument run
+$trigger  = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName synacl-gateway -Action $action -Trigger $trigger -Settings $settings
+Start-ScheduledTask -TaskName synacl-gateway
+```
+
+`-ExecutionTimeLimit ([TimeSpan]::Zero)` matters: without it Task Scheduler stops the task after 72 hours. To start it at start-up instead, before anyone signs in, run the same lines in a PowerShell opened as administrator **by the account that ran `sgw login`**, with these two in place of `$trigger` and `Register-ScheduledTask`:
+
+```powershell
+$trigger   = New-ScheduledTaskTrigger -AtStartup
+$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U
+Register-ScheduledTask -TaskName synacl-gateway -Action $action -Trigger $trigger -Settings $settings -Principal $principal
+```
+
+`S4U` runs it as that account without a window and without storing a password (it cannot open Windows file shares, which the gateway does not need). There is no log window then: `sgw status` shows what the gateway is doing.
+
+```powershell
+Get-ScheduledTask -TaskName synacl-gateway | Get-ScheduledTaskInfo   # last run time and result
+Stop-ScheduledTask -TaskName synacl-gateway                          # before an upgrade; Start-ScheduledTask after it
+Unregister-ScheduledTask -TaskName synacl-gateway -Confirm:$false    # before uninstalling
+```
 
 ## Not supported
 
 | Where | Use instead |
 |---|---|
-| Windows | npm: install [Node.js](https://nodejs.org) 20.11 or newer, then `npm i -g synacl-gateway`; or the [Docker image](docker.md) |
+| Windows on ARM (arm64), 32-bit Windows | npm: install [Node.js](https://nodejs.org) 20.11 or newer, then `npm i -g synacl-gateway` |
 | Alpine and other musl-based systems | the [Docker image](docker.md), or the distribution's Node.js and `npm i -g synacl-gateway` |
 | Linux with glibc older than 2.28 (Debian 9, Ubuntu 18.04, CentOS 7) | the [Docker image](docker.md) |
 | macOS older than 13.5 | npm with a Node.js that supports your macOS |

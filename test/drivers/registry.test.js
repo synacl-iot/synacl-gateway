@@ -7,9 +7,9 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFil
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createDriverRegistry, BUILTIN_DRIVERS } from '../../src/drivers/index.js';
+import { createDriverRegistry, BUILTIN_DRIVERS, DISCOVER_TIMEOUT_MS } from '../../src/drivers/index.js';
 import { defineDriver } from '../../src/drivers/api.js';
-import { createCaptureLog, makeDevice, realClock, waitFor } from '../_support/drivers/helpers.js';
+import { createCaptureLog, createFakeClock, makeDevice, realClock, waitFor } from '../_support/drivers/helpers.js';
 import { startBroker } from '../_support/drivers/servers.js';
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
@@ -66,11 +66,11 @@ const registry = (config = {}, extra = []) => {
   return createDriverRegistry({ config: { gateway: 'gw-test-1', ...config }, home, log, clock: realClock, signal: new AbortController().signal, extra }).then((r) => ({ r, log }));
 };
 
-test('built-ins: host, mqtt-bridge, modbus-tcp (exec and docker only when switched on in config.json); merged capabilities', async () => {
+test('built-ins: host, mqtt-bridge, modbus-tcp (exec, docker and rs485 only when switched on in config.json); merged capabilities', async () => {
   const { r, log } = await registry();
   assert.deepEqual(r.protocols(), ['host', 'mqtt-bridge', 'modbus-tcp']);
   assert.deepEqual(r.capabilities(), { modbusFormats: true, sensorModels: {} });
-  assert.equal(r.forProtocol('rs485'), null);
+  assert.equal(r.forProtocol('i2c'), null);
   for (const p of r.protocols()) {
     const inst = r.forProtocol(p);
     assert.equal(typeof inst.open, 'function');
@@ -83,9 +83,11 @@ test('built-ins: host, mqtt-bridge, modbus-tcp (exec and docker only when switch
   assert.equal(r.forProtocol('host').status, undefined);
   assert.equal(typeof r.forProtocol('exec').read, 'function', 'exec still serves its protocol unlisted, so a leftover device says why');
   assert.equal(typeof r.forProtocol('docker').read, 'function', 'so does docker');
-  assert.deepEqual(r.drivers().map((d) => d.name), ['host', 'mqtt-bridge', 'modbus-tcp', 'exec', 'docker']);
+  assert.equal(typeof r.forProtocol('rs485').read, 'function', 'and modbus-rtu, with no serial port set up');
+  assert.equal(typeof r.forProtocol('rs485').write, 'function');
+  assert.deepEqual(r.drivers().map((d) => d.name), ['host', 'mqtt-bridge', 'modbus-tcp', 'exec', 'docker', 'modbus-rtu']);
   assert.equal(log.lines.filter((l) => l.level !== 'debug').length, 0);
-  assert.equal(BUILTIN_DRIVERS.length, 5);
+  assert.equal(BUILTIN_DRIVERS.length, 6);
 });
 
 test('packages from the drivers directory load after the built-ins (incl. ESM-only and the shipped example)', async () => {
@@ -105,7 +107,7 @@ test('a package does not take a built-in\'s protocol unless driverOverrides list
   assert.equal(errs.length, 1);
   assert.match(errs[0].msg, /driver "my-host" \(.*overrides-host\.mjs\) not used for protocol "host": the built-in driver "host" serves it\. To let the package take it over, add "host" to "driverOverrides" in config\.json/);
   assert.equal(r.loadErrors().length, 1);
-  assert.deepEqual(r.drivers().map((d) => `${d.name}:${d.source}`), ['host:builtin', 'mqtt-bridge:builtin', 'modbus-tcp:builtin', 'exec:builtin', 'docker:builtin'], 'the built-in keeps it');
+  assert.deepEqual(r.drivers().map((d) => `${d.name}:${d.source}`), ['host:builtin', 'mqtt-bridge:builtin', 'modbus-tcp:builtin', 'exec:builtin', 'docker:builtin', 'modbus-rtu:builtin'], 'the built-in keeps it');
   assert.deepEqual(r.protocols(), ['host', 'mqtt-bridge', 'modbus-tcp']);
 });
 
@@ -118,7 +120,7 @@ test('driverOverrides: a path entry takes the listed built-in protocol, with a w
   const inst = r.forProtocol('host');
   const h = await inst.open(makeDevice({ protocol: 'host', tags: [{ name: 'x' }] }));
   assert.deepEqual((await inst.read(h, [{ name: 'x' }], { reason: 'interval' })).values, { x: 7 });
-  assert.deepEqual(r.drivers().map((d) => d.name), ['mqtt-bridge', 'modbus-tcp', 'exec', 'docker', 'my-host']);
+  assert.deepEqual(r.drivers().map((d) => d.name), ['mqtt-bridge', 'modbus-tcp', 'exec', 'docker', 'modbus-rtu', 'my-host']);
 });
 
 test('a package serving a built-in protocol and another serves only the other; packages may replace each other', async () => {
@@ -284,4 +286,97 @@ test('closeAll releases the built-ins\' pooled connections', async () => {
   } finally {
     await broker.close();
   }
+});
+
+// ─── asynchronous discovery (a built-in's `discover` from fromConfig) ───────────────────────
+
+/** A built-in serving `disc` whose fromConfig hands the registry `discover`. */
+const discoverer = (discover, { advertise = true } = {}) => defineDriver({
+  apiVersion: 1,
+  name: 'disc',
+  protocols: ['disc'],
+  fromConfig: () => ({ advertise, capabilities: { sensorModels: { base: ['x'] } }, discover }),
+  create: () => ({ async open() { return 1; }, async read() { return { values: {}, reachable: true }; }, async close() {} }),
+});
+const discoveryRegistry = (def, { clock = realClock, signal = new AbortController().signal } = {}) => {
+  const log = createCaptureLog();
+  return createDriverRegistry({ config: { gateway: 'gw-test-1' }, home, log, clock, signal, builtins: [BUILTIN_DRIVERS[0], def] }).then((r) => ({ r, log }));
+};
+const tick = () => new Promise((r) => setImmediate(r));
+
+test('discover: merged into capabilities() by refreshCapabilities, which says whether they changed; a failure keeps the last', async () => {
+  const answers = [
+    { sensorModels: { found: ['a', 'b'] } },
+    { sensorModels: { found: ['a', 'b'] } },
+    new Error('engine down'),
+    { sensorModels: { found: ['c', 7], base: ['y'] }, modbusFormats: true, junk: 1 },
+  ];
+  let calls = 0;
+  const { r } = await discoveryRegistry(discoverer(async ({ signal }) => {
+    assert.ok(signal instanceof AbortSignal);
+    const a = answers[calls++];
+    if (a instanceof Error) throw a;
+    return a;
+  }));
+  assert.equal(calls, 0, 'never run while the registry is built');
+  assert.deepEqual(r.capabilities().sensorModels, { base: ['x'] }, 'fromConfig\'s until something is found');
+  assert.equal(await r.refreshCapabilities(), true);
+  assert.deepEqual(r.capabilities().sensorModels, { base: ['x'], found: ['a', 'b'] });
+  assert.equal(await r.refreshCapabilities(), false, 'the same answer is no change');
+  assert.equal(await r.refreshCapabilities(), false, 'a failure is no change ...');
+  assert.deepEqual(r.capabilities().sensorModels, { base: ['x'], found: ['a', 'b'] }, '... and keeps what was found');
+  assert.equal(await r.refreshCapabilities(), true);
+  assert.deepEqual(r.capabilities(), { modbusFormats: false, sensorModels: { base: ['y'], found: ['c'] } },
+    'sensorModels only, strings only: anything else a discover step returns is ignored');
+  assert.equal(calls, 4);
+});
+
+test('discover: one run at a time, only for the protocols asked about, never for an unlisted driver; nothing to discover is no I/O', async () => {
+  let calls = 0;
+  let release;
+  const { r } = await discoveryRegistry(discoverer(() => { calls++; return new Promise((res) => { release = () => res({ sensorModels: { found: ['a'] } }); }); }));
+  const a = r.refreshCapabilities();
+  const b = r.refreshCapabilities({ protocols: new Set(['disc']) });
+  await tick();
+  assert.equal(calls, 1, 'the second caller shares the run in flight');
+  release();
+  assert.deepEqual(await Promise.all([a, b]), [true, true]);
+  assert.equal(await r.refreshCapabilities({ protocols: new Set(['host']) }), false);
+  assert.equal(calls, 1, 'no device of its protocol: not run');
+
+  let unlistedCalls = 0;
+  const unlisted = await discoveryRegistry(discoverer(async () => { unlistedCalls++; return { sensorModels: { found: ['a'] } }; }, { advertise: false }));
+  assert.equal(await unlisted.r.refreshCapabilities(), false);
+  assert.equal(unlistedCalls, 0, 'a driver left out of the report discovers nothing');
+  assert.deepEqual(unlisted.r.capabilities().sensorModels, {});
+
+  const plain = await registry();
+  assert.equal(await plain.r.refreshCapabilities(), false);
+});
+
+test('discover: bounded by DISCOVER_TIMEOUT_MS (its signal is aborted), and stopped with the registry', async () => {
+  assert.equal(DISCOVER_TIMEOUT_MS, 2000);
+  const clock = createFakeClock();
+  const signals = [];
+  const { r } = await discoveryRegistry(discoverer(({ signal }) => { signals.push(signal); return new Promise(() => {}); }), { clock });
+  let settled = false;
+  const p = r.refreshCapabilities().then((v) => { settled = true; return v; });
+  await tick();
+  clock.advance(DISCOVER_TIMEOUT_MS - 1);
+  await tick();
+  assert.equal(settled, false);
+  clock.advance(1);
+  assert.equal(await p, false);
+  assert.equal(signals[0].aborted, true, 'the hung step is told to stop');
+  assert.deepEqual(r.capabilities().sensorModels, { base: ['x'] });
+  assert.equal(clock.pending(), 0);
+
+  const stop = new AbortController();
+  const stopped = await discoveryRegistry(discoverer(({ signal }) => { signals.push(signal); return new Promise(() => {}); }), { clock, signal: stop.signal });
+  const q = stopped.r.refreshCapabilities();
+  await tick();
+  stop.abort();
+  assert.equal(signals[1].aborted, true, 'the gateway stopping stops it');
+  assert.equal(await q, false, 'at once, without waiting for the time limit');
+  assert.equal(clock.pending(), 0);
 });

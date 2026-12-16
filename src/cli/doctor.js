@@ -18,10 +18,11 @@ import { CONFIG_STAT, EXIT, loadFileConfig, parseCommandArgs, UsageError } from 
 import { configTrustProblem } from '../core/config-trust.js';
 import { promptHidden, promptLine } from './prompt.js';
 import { createCloudApi } from '../cloud/api.js';
+import { checkSerialOpen, loadSerialLibrary, missingTtyGroup, readSerialSection, serialReasonHelp, SERIAL_REASONS } from '../drivers/serial-port.js';
 
 export const USAGE = `Usage: synacl-gateway doctor [--email <address>] [--api <url>] [--skip-cloud] [--json] [--config <path>]
 
-Checks this machine (Node.js, config.json permissions, clock), the broker (reachability, TLS,
+Checks this machine (Node.js, config.json permissions, clock, serial ports), the broker (reachability, TLS,
 credentials, the 7 subscriptions — with its own client id, so a running gateway is not
 disturbed), the local gateway process, and — after you sign in — what the platform sees:
 the gateway record, config currency, capabilities, feature flags, every device's status and
@@ -45,7 +46,7 @@ const DAY_MS = 24 * 3_600_000;
 const MAX_DEVICE_CHECKS = 25;
 const EVENT_TYPES = ['gateway/config-too-large', 'gateway/config-sync', 'quota/suspended', 'quota/rate-limited', 'modbus/timeout', 'device/offline'];
 const PROTOCOL_FLAGS = [['protocol_host', 'host'], ['protocol_mqtt_bridge', 'mqtt-bridge'], ['protocol_modbus_tcp', 'modbus-tcp'],
-  ['protocol_exec', 'exec'], ['protocol_docker', 'docker']];
+  ['protocol_exec', 'exec'], ['protocol_docker', 'docker'], ['protocol_rs485_software', 'rs485']];
 
 const clip = (s, n = 160) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const ago = (ms) => (ms < 90_000 ? `${Math.round(ms / 1000)} s ago` : ms < 5_400_000 ? `${Math.round(ms / 60_000)} min ago` : `${Math.round(ms / 3_600_000)} h ago`);
@@ -74,6 +75,9 @@ export function createDoctorCommand(deps = {}) {
     openState: async (opts) => (await import('../core/state.js')).openState(opts),
     probeSkew: async (api, opts) => (await import('../core/clock.js')).probeSkew(api, opts),
     clientSuffix: () => randomBytes(2).toString('hex'),
+    loadSerial: loadSerialLibrary,
+    checkSerialOpen,
+    missingTtyGroup,
     ...deps,
   };
 
@@ -211,6 +215,36 @@ export function createDoctorCommand(deps = {}) {
         }
       } catch (err) {
         info('local', `local state not readable (${clip(err && err.message, 80)})`);
+      }
+
+      // Serial ports for RS-485 devices — only when config.json sets one up.
+      const serial = readSerialSection(config.serial, { platform: d.platform });
+      for (const p of serial.problems) bad('serial-config', p, 'Fix the "serial" section of config.json, or set the port up again with `synacl-gateway serial add <path>`.');
+      if (serial.ports.length) {
+        let library = true;
+        try {
+          d.loadSerial();
+          ok('serial-library', 'the serial port library loads');
+        } catch (err) {
+          library = false;
+          bad('serial-library', clip(err && err.message), 'Reinstall synacl-gateway without --omit=optional (the serial library is an optional dependency with a native part), or use the installer from synacl.com. Until then RS-485 devices report serial/unavailable.');
+        }
+        for (const p of serial.ports) {
+          const id = `serial:${p.name}`;
+          const label = `serial port "${p.name}" (${p.path})`;
+          if (!library) { info(id, `${label}: not checked`); continue; }
+          const r = await d.checkSerialOpen(p.path, { load: d.loadSerial, platform: d.platform });
+          if (r.ok) ok(id, `${label} opens`);
+          // One program per port: the gateway having it is the normal state.
+          else if (r.reason === SERIAL_REASONS.busy && running) ok(id, `${label} is in use by the running gateway`);
+          else if (r.reason === SERIAL_REASONS.permissionDenied && d.platform === 'linux') {
+            const g = d.missingTtyGroup(p.path);
+            bad(id, `${label}: this user may not open it`, g
+              ? `Add the user to the "${g.group}" group: sudo usermod -aG ${g.group} $USER — then log out and in again (for the service: sudo systemctl restart synacl-gateway).`
+              : `Check who owns it: ls -l ${p.path}`);
+          } else if (r.reason === SERIAL_REASONS.portMissing) bad(id, `${label} is not there`, 'Plug the adapter in. `synacl-gateway serial list` shows what is connected; a /dev/serial/by-id/… path stays the same across replugs.');
+          else bad(id, `${label}: ${serialReasonHelp(r.reason, { platform: d.platform, path: p.path })} (${r.reason})`, r.reason === SERIAL_REASONS.busy ? 'Close the other program (a serial monitor, ModemManager, another gateway).' : clip(r.detail, 120));
+        }
       }
 
       // ── The platform ──

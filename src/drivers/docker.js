@@ -5,6 +5,7 @@
 //                     mem_used_pct · mem_bytes · oom_killed
 //   container empty → containers.running · containers.stopped · containers.unhealthy
 // config.json: "docker": {"socketPath": "/var/run/docker.sock"}  or  {"host": "http://127.0.0.1:2375"}
+//              (+ "reportContainers": false to keep the container names out of the capability report)
 //
 // Access to the Docker socket is root-equivalent, so this driver is OFF until config.json says
 // where the engine is: with neither key set there is no default socket, `docker` is left out of
@@ -16,6 +17,11 @@
 // the answers only the fields this driver publishes are read — never the environment
 // (`Config.Env`), labels or mounts, which are not logged or published either. Answers are capped
 // in size and time. A failure is a per-tag error and the value is left out — never published as 0.
+//
+// Switched on, the driver also gives the registry a `discover` step: the NAMES of the containers
+// the engine has (running and stopped), from the same container list, go in the capability report
+// as `sensorModels.docker` so the app can offer them. Names only — never ids, images, labels or
+// state — and none at all with `"reportContainers": false`.
 
 import http from 'node:http';
 import { isAbsolute } from 'node:path';
@@ -38,6 +44,10 @@ export const DOCKER_REASONS = Object.freeze({
   apiError: 'docker/api_error',
 });
 export const DOCKER_LIMITS = Object.freeze({ requestTimeoutMs: 5000, maxBodyBytes: 4 * 1024 * 1024 });
+/** The container names in the capability report: how long the list may take, and how many names. */
+export const DOCKER_NAME_REPORT = Object.freeze({ timeoutMs: 2000, maxNames: 100 });
+/** A container device with no tags to read: how often its container is looked for. */
+export const DOCKER_IDLE_CHECK_MS = 10000;
 /** Where the engine usually listens — for messages and docs only: nothing is used unless configured. */
 export const SUGGESTED_DOCKER_SOCKET = Object.freeze({ posix: '/var/run/docker.sock', win32: '//./pipe/docker_engine' });
 
@@ -230,6 +240,54 @@ export async function pingDocker(options, { platform = process.platform, clock =
   }
 }
 
+/**
+ * The container names from a `GET /containers/json?all=1` answer, as `docker ps -a` shows them:
+ * without the leading "/", only those a device could name (DOCKER_CONTAINER_RE — which also drops
+ * legacy link aliases such as "/web/db"), de-duplicated, sorted, at most `max`. Nothing else of an
+ * entry is read.
+ * @param {any} list
+ * @param {number} [max]
+ * @returns {string[]}
+ */
+export function pickContainerNames(list, max = DOCKER_NAME_REPORT.maxNames) {
+  const names = new Set();
+  for (const c of Array.isArray(list) ? list : []) {
+    for (const n of Array.isArray(c?.Names) ? c.Names : []) {
+      if (typeof n !== 'string') continue;
+      const name = n.startsWith('/') ? n.slice(1) : n;
+      if (DOCKER_CONTAINER_RE.test(name)) names.add(name);
+    }
+  }
+  return [...names].sort().slice(0, max);
+}
+
+/**
+ * The names of the containers on the engine (pickContainerNames), with the list request capped at
+ * DOCKER_NAME_REPORT.timeoutMs. Rejects with a DriverError like dockerGet.
+ * @param {DockerTarget} target
+ * @param {{clock: import('../core/types.js').Clock, signal?: AbortSignal, request?: typeof http.request, timeoutMs?: number}} opts
+ * @returns {Promise<string[]>}
+ */
+export async function listContainerNames(target, { clock, signal, request, timeoutMs = DOCKER_NAME_REPORT.timeoutMs }) {
+  const list = await dockerGet(target, '/containers/json?all=1', { clock, signal, request, timeoutMs });
+  if (!Array.isArray(list)) throw fail(R.apiError, 'the container list is not a list');
+  return pickContainerNames(list);
+}
+
+/**
+ * `docker.reportContainers`: absent (or null) means true; anything but a boolean is logged and
+ * read as false, so a mistyped opt-out ("false" in quotes) still keeps the names out.
+ * @param {Object} options
+ * @param {import('../core/types.js').Logger} [log]
+ */
+function reportsContainers(options, log) {
+  const v = options && typeof options === 'object' ? options.reportContainers : undefined;
+  if (v === undefined || v === null) return true;
+  if (typeof v === 'boolean') return v;
+  log?.warn('docker: "docker.reportContainers" in config.json must be true or false; not reporting container names');
+  return false;
+}
+
 const int = (v) => (Number.isInteger(v) ? v : undefined);
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 const round2 = (v) => Math.round(v * 100) / 100;
@@ -315,13 +373,32 @@ export function createDockerDriver({ request = http.request, platform = process.
 
     /**
      * Called by the driver registry at gateway start (built-ins only): `docker` is listed in the
-     * capability report only when config.json sets a usable `socketPath` or `host`.
+     * capability report only when config.json sets a usable `socketPath` or `host`. Then, unless
+     * `reportContainers` is false, `discover` lists the containers' names for `sensorModels.docker`
+     * (the registry runs it at start and when the gateway asks again).
      * @param {Object} options  The `docker` section.
-     * @param {{log?: import('../core/types.js').Logger}} [opts]
+     * @param {{log?: import('../core/types.js').Logger, clock?: import('../core/types.js').Clock}} [opts]
      */
-    fromConfig(options, { log } = {}) {
+    fromConfig(options, { log, clock = defaultClock } = {}) {
       const resolved = checkDockerSection(options, { log, platform });
-      return { advertise: Boolean(resolved.target), capabilities: {}, options: { ...options, [CHECKED]: resolved } };
+      const out = { advertise: Boolean(resolved.target), capabilities: {}, options: { ...options, [CHECKED]: resolved } };
+      if (!resolved.target || !reportsContainers(options, log)) return out;
+      const target = resolved.target;
+      let listed = null; // null: not tried yet · true: the last list worked · false: it failed
+      out.discover = async ({ signal } = {}) => {
+        try {
+          const names = await listContainerNames(target, { clock, signal, request });
+          if (listed !== true) log?.info(`docker: reporting the names of ${names.length} container${names.length === 1 ? '' : 's'} to the platform`);
+          listed = true;
+          return { sensorModels: { docker: names } };
+        } catch (err) {
+          // Said once when listing starts failing; the last good list (none at start) stays reported.
+          if (listed !== false) log?.warn(`docker: could not list the containers (${err?.reason ?? R.apiError}: ${err?.message ?? err}); ${listed === null ? 'reporting docker without container names' : 'keeping the last list'}`);
+          listed = false;
+          throw err;
+        }
+      };
+      return out;
     },
 
     /** @param {DriverContext} ctx */
@@ -489,7 +566,30 @@ export function createDockerDriver({ request = http.request, platform = process.
             throw new DriverError(`docker device ${device.id}: conn.container is not a container name or id (letters, digits, "_", "." and "-", starting with a letter or digit, at most 128)`,
               { reason: R.noSuchContainer, code: 'bad-config' });
           }
-          return { deviceId: device.id, container, cpu: null, logged: null };
+          return { deviceId: device.id, container, cpu: null, logged: null, polled: false, checkedAt: null, checking: false };
+        },
+
+        /**
+         * What the last read (or check) found. A container device that is never read — it has no
+         * interval tags yet — would otherwise look healthy for ever, so for one of those this
+         * also asks the engine whether the container exists, in the background and at most every
+         * DOCKER_IDLE_CHECK_MS; the answer shows from the next call on. A device that is being
+         * read costs no extra request.
+         * @param {{deviceId: string, container: string|null, logged: string|null, polled: boolean, checkedAt: number|null, checking: boolean}} handle
+         * @returns {{reachable: boolean, reason?: string}}
+         */
+        status(handle) {
+          if (handle.container && !handle.polled && !handle.checking) {
+            const now = ctx.clock.now();
+            if (handle.checkedAt === null || now - handle.checkedAt >= DOCKER_IDLE_CHECK_MS) {
+              handle.checkedAt = now;
+              handle.checking = true;
+              get(`/containers/${handle.container}/json`)
+                .then(() => { if (!handle.polled) note(handle, null, ''); }, (err) => { if (!handle.polled) unreachable(handle, err, [], {}); })
+                .finally(() => { handle.checking = false; });
+            }
+          }
+          return handle.logged ? { reachable: false, reason: handle.logged } : { reachable: true };
         },
 
         /**
@@ -499,6 +599,7 @@ export function createDockerDriver({ request = http.request, platform = process.
          * @returns {Promise<ReadResult>}
          */
         async read(handle, tags, { signal } = {}) {
+          if (tags.length) handle.polled = true;
           return handle.container ? readContainer(handle, tags, signal) : readEngine(handle, tags, signal);
         },
 

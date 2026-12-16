@@ -1,7 +1,7 @@
 {
   "comment": [
     "The official Node.js runtime bundled into each self-contained build (scripts/build-dist.js).",
-    "Hashes are copied from https://nodejs.org/dist/v<node>/SHASUMS256.txt for the .tar.gz files.",
+    "Hashes are copied from https://nodejs.org/dist/v<node>/SHASUMS256.txt for the .tar.gz files (the .zip for Windows).",
     "Node 24 publishes no linux-armv7l build, so that target stays on Node 22 (end of life 2027-04-30).",
     "glibc: the newest GLIBC_ symbol version the binary needs; the build re-checks it and install.sh refuses older systems.",
     "macos: the binary's LC_BUILD_VERSION minos; install.sh refuses older macOS."
@@ -36,6 +36,11 @@
       "file": "node-v24.24.0-darwin-x64.tar.gz",
       "sha256": "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272",
       "macos": "13.5"
+    },
+    "win-x64": {
+      "node": "24.24.0",
+      "file": "node-v24.24.0-win-x64.zip",
+      "sha256": "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc"
     }
   }
 }
