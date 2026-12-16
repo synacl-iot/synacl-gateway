@@ -78,7 +78,7 @@ cat > /tmp/user.sh <<'EOF'
 set -eu
 base=$1 version=$2
 curl -fsSL "$base/install.sh" | SGW_DOWNLOAD_BASE=$base sh | tee /tmp/user-install.txt
-grep -qF 'is not on your PATH' /tmp/user-install.txt
+grep -qF "is not on this shell's PATH" /tmp/user-install.txt
 [ "$("$HOME/.local/bin/sgw" --version)" = "$version" ]
 "$HOME/.local/bin/sgw" service print | grep -F "ExecStart=$HOME/.local/lib/synacl-gateway/bin/node $HOME/.local/lib/synacl-gateway/lib/bin/synacl-gateway.js run"
 "$HOME/.local/bin/sgw" upgrade | grep -F 'curl -fsSL https://synacl.com/install | sh'
