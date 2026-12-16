@@ -9,7 +9,7 @@
 
 import { accessSync, constants as fsConstants, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { isAbsolute, posix } from 'node:path';
 import { DriverError } from './api.js';
 
 /** A port name, as the platform validates `conn.serialPort`. */
@@ -270,12 +270,13 @@ function stableAliases(fs) {
 /** USB ids of a tty from sysfs: they sit one or two levels above the tty's device node. */
 function sysfsUsbIds(tty, fs) {
   let dir;
-  try { dir = fs.realpathSync(`/sys/class/tty/${basename(tty)}/device`); } catch { return {}; }
-  for (let i = 0; i < 4 && dir && dir !== '/'; i++, dir = dirname(dir)) {
+  // sysfs paths are Linux paths whatever machine runs this (the tests run it on Windows too).
+  try { dir = fs.realpathSync(`/sys/class/tty/${posix.basename(tty)}/device`); } catch { return {}; }
+  for (let i = 0; i < 4 && dir && dir !== '/'; i++, dir = posix.dirname(dir)) {
     try {
-      const vendorId = String(fs.readFileSync(join(dir, 'idVendor'), 'utf8')).trim();
-      const productId = String(fs.readFileSync(join(dir, 'idProduct'), 'utf8')).trim();
-      const read = (f) => { try { return String(fs.readFileSync(join(dir, f), 'utf8')).trim() || undefined; } catch { return undefined; } };
+      const vendorId = String(fs.readFileSync(posix.join(dir, 'idVendor'), 'utf8')).trim();
+      const productId = String(fs.readFileSync(posix.join(dir, 'idProduct'), 'utf8')).trim();
+      const read = (f) => { try { return String(fs.readFileSync(posix.join(dir, f), 'utf8')).trim() || undefined; } catch { return undefined; } };
       return { vendorId, productId, manufacturer: read('manufacturer'), serialNumber: read('serial') };
     } catch { /* not this level */ }
   }
