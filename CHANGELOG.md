@@ -16,6 +16,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `docker`: once Docker is switched on in `config.json`, the capability report carries the names of the containers on the engine, running and stopped, as `sensorModels.docker`, so the app can offer them when a Docker device is added ([docs/drivers.md](docs/drivers.md#the-container-names)). Names only: without the leading `/`, only valid container names, de-duplicated, sorted, at most 100; never ids, images, labels or state. They come from the allowlisted `GET /containers/json?all=1` (2 s limit), taken at start-up and at every in-process restart (the first capability report waits for it, at most 2 s after start-up; an engine that cannot be read gives `docker` without names), on every `SIGHUP`, and once a minute while a Docker device is configured. An engine with no containers gives an empty list; a later failure keeps the last list.
 - docker: a container device with no tags yet is checked too. It used to look healthy for ever because nothing
   was read; now the gateway looks for its container (at most every 10 s) and reports `docker/no_such_container`.
+- `protocol/v1` synced with the platform (1.38.1): `rs485` on software gateways with `conn.serialPort`, `sensorModels.rs485` and `sensorModels.docker`, and a new example (`config-push.rs485-software`).
 - `config.json` `docker.reportContainers` (default `true`): `false` keeps the container names out of the capability report, as before.
 
 ### Changed

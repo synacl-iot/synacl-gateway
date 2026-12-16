@@ -1,7 +1,7 @@
 {
-  "version": "0.2.0",
+  "version": "0.3.0",
   "schemaVersion": 2,
-  "board": "linux-arm64",
+  "board": "node-linux-arm64",
   "mac": "gw_3f9a1c20b7e4",
   "buffering": true,
   "modbusFormats": true,
@@ -10,6 +10,7 @@
     "host",
     "mqtt-bridge",
     "modbus-tcp",
+    "rs485",
     "exec",
     "docker"
   ],
@@ -17,6 +18,15 @@
     "exec": [
       "backup_age",
       "queue_stats"
+    ],
+    "rs485": [
+      "main",
+      "panel_b"
+    ],
+    "docker": [
+      "mosquitto",
+      "node-red",
+      "postgres"
     ]
   }
 }

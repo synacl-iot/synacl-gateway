@@ -518,6 +518,7 @@
     "config-push.empty": "https://synacl.com/protocol/v1/examples/config-push.empty.json",
     "config-push.exec-docker": "https://synacl.com/protocol/v1/examples/config-push.exec-docker.json",
     "config-push": "https://synacl.com/protocol/v1/examples/config-push.json",
+    "config-push.rs485-software": "https://synacl.com/protocol/v1/examples/config-push.rs485-software.json",
     "config-push.unchanged": "https://synacl.com/protocol/v1/examples/config-push.unchanged.json",
     "config-push.with-net": "https://synacl.com/protocol/v1/examples/config-push.with-net.json",
     "config-request.chunked": "https://synacl.com/protocol/v1/examples/config-request.chunked.json",
