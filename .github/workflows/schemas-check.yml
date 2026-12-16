@@ -56,6 +56,16 @@ jobs:
             gh issue create --repo "$REPO" --label protocol-drift \
               --title 'protocol/v1 differs from synacl.com/protocol/v1' --body-file body.md
           fi
+      - name: Close the protocol-drift issue once back in sync
+        if: steps.check.outputs.code == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          for num in $(gh issue list --repo "$REPO" --label protocol-drift --state open --json number --jq '.[].number'); do
+            gh issue close "$num" --repo "$REPO" --comment "Back in sync as of $RUN_URL"
+          done
       - name: Fail on drift or when the mirror could not be read
         if: steps.check.outputs.code != '0'
         env:
