@@ -210,7 +210,10 @@ export function createSerialCommand(deps = {}) {
       out.line(`Saved serial port "${name}" → ${path}`);
       if (via) out.line(`  (${via} today: the saved path stays the same when the adapter is unplugged or the machine restarts)`);
       out.line(`  in ${cfgPath}`);
-      out.line('\nRestart the gateway to use it (sudo systemctl restart synacl-gateway, or stop and start `run`).');
+      out.line('\nRestart the gateway to use it:');
+      out.line('  systemctl --user restart synacl-gateway   (set up with `sgw service install --user`)');
+      out.line('  sudo systemctl restart synacl-gateway     (set up with `sgw service install`)');
+      out.line('  or stop and start `sgw run`.');
       out.line(names.length > 1
         ? `This gateway now has ${names.length} serial ports (${names.join(', ')}): each RS-485 device in the app says which one it is on.`
         : 'RS-485 devices added to this gateway in the app are read through it.');
@@ -289,9 +292,12 @@ export function createSerialCommand(deps = {}) {
 
     // `showPath`: what this prints stays on this machine, so errors may name the device path.
     const bus = await d.createBus({ path: port.path, name: port.name, showPath: true, timeoutMs, clock: d.clock, load: d.load, platform: d.platform });
-    const started = d.clock.now();
     let frame;
+    let started;
     try {
+      // Open the port first, so the time printed is the device's reply time and not the adapter's.
+      await bus.request({ settings: s.settings });
+      started = d.clock.now();
       frame = await bus.request({ settings: s.settings, request });
     } catch (err) {
       await bus.close();

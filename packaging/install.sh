@@ -434,7 +434,8 @@ main() {
       # shellcheck disable=SC2016 # printed for the user's startup file, unexpanded on purpose
       if [ "$scope" = user ]; then entry='$HOME/.local/bin'; else entry=$bindir; fi
       say ""
-      say "$bindir is not on your PATH. Add it, then open a new terminal:"
+      say "$bindir is not on this shell's PATH, so the lines below use the full path."
+      say "A new login may already pick it up. If \"sgw\" is still not found in a new terminal, add it:"
       say "  echo 'export PATH=\"$entry:\$PATH\"' >> ~/$rc" ;;
   esac
 

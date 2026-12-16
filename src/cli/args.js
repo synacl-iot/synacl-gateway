@@ -268,7 +268,7 @@ export function loadFileConfig({ home, configPath, env = {} }) {
   if (!file && envKeys.length < 5) {
     throw new UsageError(`no configuration at ${path}`, {
       code: 'ENOCONFIG',
-      hint: 'Copy the line from Gateways → Connection Info in the Synacl app and run it: synacl-gateway init --broker … --tenant … --gateway … --user … --pass …',
+      hint: 'Link this machine to your Synacl account: sgw login. (Or copy the line from Gateways → Connection Info in the Synacl app: synacl-gateway init --broker … --tenant … --gateway … --user … --pass …)',
     });
   }
   if (env.SYNACL_HOST_DISK_PATH) {
