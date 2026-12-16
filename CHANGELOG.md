@@ -21,7 +21,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
-- Wording found on the bench: `sgw serial probe` prints the device's reply time (it used to include opening the port); `sgw serial add` names the restart line for a per-user service as well as the system one; the installer says a new login may already have its folder on `PATH` before asking to add it; with no configuration, the hint leads with `sgw login`.
+- Wording found on the bench: `sgw serial probe` prints the device's reply time (it used to include opening the port); `sgw serial add` names the restart line for a per-user service as well as the system one; the installer says a new login may already have its folder on `PATH` before asking to add it; with no configuration, the hint leads with `sgw login`. On Windows, `sgw login`, `sgw doctor` and `sgw serial add` no longer suggest a systemd service: they point to `sgw run` and the Task Scheduler recipe.
 - The capability report lists `rs485` only when `config.json` sets up a serial port and the serial library loads, with the port names as `sensorModels.rs485`.
 - `SIGHUP` restarts the gateway in-process when the `serial` section changed.
 - The capability report is built when it is sent, and sent again mid-run when what it says changes (the Docker container names), at most once a minute from the periodic check.

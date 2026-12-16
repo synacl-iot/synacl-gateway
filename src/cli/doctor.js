@@ -209,9 +209,9 @@ export function createDoctorCommand(deps = {}) {
           } else bad('local', `synacl-gateway is running (pid ${holder.pid}) but not connected to the broker`, 'See the broker checks above and the gateway log (journalctl -u synacl-gateway).');
           if (runtime && runtime.buffer && runtime.buffer.records > 0) info('local-buffer', `${runtime.buffer.records} buffered reading(s) waiting to be replayed`);
         } else if (holder && holder.hostname) {
-          info('local', `synacl-gateway is not running here${runtime && runtime.updatedAt ? ` (last seen ${ago(d.now() - runtime.updatedAt)})` : ''}`, 'Start it with `synacl-gateway run`, or install the service: `synacl-gateway service install`.');
+          info('local', `synacl-gateway is not running here${runtime && runtime.updatedAt ? ` (last seen ${ago(d.now() - runtime.updatedAt)})` : ''}`, startHint(d.platform));
         } else {
-          info('local', 'synacl-gateway is not running here', 'Start it with `synacl-gateway run`, or install the service: `synacl-gateway service install`.');
+          info('local', 'synacl-gateway is not running here', startHint(d.platform));
         }
       } catch (err) {
         info('local', `local state not readable (${clip(err && err.message, 80)})`);
@@ -402,3 +402,10 @@ export function createDoctorCommand(deps = {}) {
 }
 
 export default createDoctorCommand();
+
+/** How to start the gateway on this machine: the service exists on Linux only. */
+function startHint(platform) {
+  if (platform === 'linux') return 'Start it with `synacl-gateway run`, or install the service: `synacl-gateway service install`.';
+  if (platform === 'win32') return 'Start it with `sgw run`. To start it at sign-in or start-up, use a Task Scheduler task: https://github.com/synacl-iot/synacl-gateway/blob/main/docs/install.md#run-it-at-sign-in-or-start-up';
+  return 'Start it with `synacl-gateway run` (keep it running with launchd, a terminal multiplexer or the Docker image).';
+}

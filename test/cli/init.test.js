@@ -31,7 +31,7 @@ test('config.json is written 0600 in a 0700 home, with every FileConfig key', { 
 
 test('started as sgw, the next steps and the usage hint say sgw', async (t) => {
   const io = { ...makeIo({ home: tmpHome(t) }), prog: 'sgw' };
-  assert.equal(await createInitCommand({ verify: okVerify })(ONE_LINER.slice(1), io), EXIT.OK, io.all());
+  assert.equal(await createInitCommand({ verify: okVerify, platform: 'linux' })(ONE_LINER.slice(1), io), EXIT.OK, io.all());
   assert.match(io.out(), /Next: sgw run/);
   assert.match(io.out(), /sgw service install/);
   const bad = { ...makeIo({ home: tmpHome(t) }), prog: 'sgw' };
@@ -205,7 +205,7 @@ test('--config writes to another path', async (t) => {
 test('from the npx cache the next step suggests a global install', async (t) => {
   const home = tmpHome(t);
   const io = makeIo({ home });
-  await createInitCommand({ verify: okVerify, argv1: '/home/pi/.npm/_npx/1a2b/node_modules/.bin/synacl-gateway' })(ONE_LINER.slice(1), io);
+  await createInitCommand({ verify: okVerify, platform: 'linux', argv1: '/home/pi/.npm/_npx/1a2b/node_modules/.bin/synacl-gateway' })(ONE_LINER.slice(1), io);
   assert.match(io.out(), /npm i -g synacl-gateway, then synacl-gateway service install/);
 });
 
@@ -224,4 +224,12 @@ test('examples/config.example.json has exactly the keys init writes, and loads',
   assert.deepEqual(Object.keys(example), Object.keys(written));
   for (const k of ['tls', 'backfill', 'host', 'bridge', 'log']) assert.deepEqual(Object.keys(example[k]), Object.keys(written[k]), k);
   assert.equal(loadFileConfig({ home, configPath: fileURLToPath(examplePath) }).config.gateway, 'my-gateway-01');
+});
+
+test('on Windows the next steps point to Task Scheduler, not to a service', async (t) => {
+  const home = tmpHome(t);
+  const io = makeIo({ home });
+  assert.equal(await createInitCommand({ verify: okVerify, platform: 'win32' })(ONE_LINER.slice(1), io), EXIT.OK, io.all());
+  assert.match(io.out(), /Task Scheduler/);
+  assert.doesNotMatch(io.out(), /service install/);
 });

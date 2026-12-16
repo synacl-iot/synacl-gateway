@@ -161,7 +161,11 @@ export async function saveIdentity(values, io, out, deps = {}, { prog = 'synacl-
 
   out.line();
   out.line(`Next: ${prog} run`);
-  if (isNpx(deps.argv1 ?? process.argv[1])) {
+  const platform = deps.platform ?? process.platform;
+  if (platform === 'win32') {
+    out.line('  to start it at sign-in or start-up, use a Task Scheduler task:');
+    out.line('  https://github.com/synacl-iot/synacl-gateway/blob/main/docs/install.md#run-it-at-sign-in-or-start-up');
+  } else if (isNpx(deps.argv1 ?? process.argv[1])) {
     out.line(`To keep it running in the background: npm i -g synacl-gateway, then ${prog} service install`);
   } else {
     out.line(`  or run it in the background:  ${prog} service install`);
