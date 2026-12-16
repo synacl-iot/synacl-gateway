@@ -329,7 +329,7 @@ docker restart synacl-gateway
 
 ### Windows and macOS
 
-On Windows the path is the COM port (`COM3`); `sgw serial list` shows it, and the adapter's driver has to be installed first (FTDI and CH340 adapters each have their own). On macOS use the `/dev/cu.usbserial-…` or `/dev/tty.usbserial-…` name `serial list` prints. Neither has a group to join.
+On Windows the path is the COM port (`COM3`); `sgw serial list` shows it, and the adapter needs its driver before it gets one. Windows usually installs it by itself shortly after the adapter is plugged in; if `serial list` shows nothing, look in Device Manager for a **USB Serial Port** with a warning mark under **Other devices**, choose **Update driver** on it or **Action → Scan for hardware changes** (`pnputil /scan-devices` from an administrator prompt does the same), and install the chip maker's driver if Windows finds none (FTDI and CH340 adapters each have their own). On macOS use the `/dev/cu.usbserial-…` or `/dev/tty.usbserial-…` name `serial list` prints. Neither has a group to join.
 
 ### Trying it without hardware
 
