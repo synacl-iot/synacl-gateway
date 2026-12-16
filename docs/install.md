@@ -85,7 +85,7 @@ The installer refuses to remove a program that a systemd unit still points at, a
 Every release lists `SHA256SUMS` and carries a build provenance attestation for each file, signed in the release workflow. To check before you run anything:
 
 ```sh
-v=0.2.0 t=linux-arm64      # the version and your target: linux-x64, linux-arm64, linux-armv7l, darwin-arm64, darwin-x64 (Windows: below)
+v=0.3.0 t=linux-arm64      # the version and your target: linux-x64, linux-arm64, linux-armv7l, darwin-arm64, darwin-x64 (Windows: below)
 base=https://github.com/synacl-iot/synacl-gateway/releases/download/v$v
 curl -fsSLO "$base/sgw-$v-$t.tar.gz" -O "$base/SHA256SUMS" -O "$base/install.sh"
 
